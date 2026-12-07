@@ -1255,8 +1255,7 @@ th {
 }
 
 .auth-tabs {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+  display: flex;
   gap: 6px;
   background: var(--surface-alt);
   border: 1px solid var(--border);
@@ -1266,13 +1265,16 @@ th {
 }
 
 .auth-tab {
+  flex: 1;
+  text-align: center;
+  white-space: nowrap;
   border: none;
   background: transparent;
-  padding: 8px 12px;
+  padding: 8px 10px;
   border-radius: 7px;
   font-family: var(--font-body);
   font-weight: 600;
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-muted);
   cursor: pointer;
 }

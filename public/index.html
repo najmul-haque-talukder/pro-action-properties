@@ -30,6 +30,7 @@
 
       <div class="auth-tabs" id="authTabs">
         <button class="auth-tab active" id="tabLoginBtn" type="button">Sign In</button>
+        <button class="auth-tab" id="tabPasskeyBtn" type="button">Access Key</button>
         <button class="auth-tab" id="tabRegisterBtn" type="button">Create Account</button>
       </div>
 
@@ -51,24 +52,43 @@
             </button>
           </div>
         </div>
+        <div class="form-group" style="margin:2px 0 4px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <label style="display:flex;align-items:center;gap:8px;font-weight:500;font-size:12.5px;cursor:pointer;margin:0;">
+            <input id="loginRememberMe" type="checkbox" checked />
+            <span>Keep me signed in (30 days)</span>
+          </label>
+          <button type="button" id="quickAccessKeyLink" class="text-link-btn">Use Access Key &rarr;</button>
+        </div>
+        <button type="submit" class="btn btn-primary" style="width:100%;padding:11px;margin-top:4px;">
+          <i class="fi fi-rr-unlock"></i>
+          <span>Sign In to CRM</span>
+        </button>
+      </form>
+
+      <!-- Access Key Only Quick Login Form -->
+      <form id="passkeyLoginForm" class="auth-form hidden">
+        <div style="background:#f6f4ff;border:1px solid #dfd8fd;border-radius:10px;padding:11px 13px;font-size:12.5px;color:var(--text-muted);line-height:1.5;">
+          <strong style="color:var(--primary);display:block;margin-bottom:2px;"><i class="fi fi-rr-key"></i> Instant Access Key Sign-In</strong>
+          Enter your Team Login Access Key to open the CRM directly without email or password.
+        </div>
         <div class="form-group">
-          <label for="loginPasskey">Login Access Passkey *</label>
+          <label for="onlyPasskeyInput">Login Access Key *</label>
           <div class="password-wrap">
-            <input id="loginPasskey" type="password" class="input" placeholder="Enter Team Login Passkey" autocomplete="off" required />
-            <button type="button" class="pw-toggle-btn" data-toggle-pw="loginPasskey" aria-label="Show passkey">
+            <input id="onlyPasskeyInput" type="password" class="input" placeholder="Enter Login Access Key" autocomplete="off" required />
+            <button type="button" class="pw-toggle-btn" data-toggle-pw="onlyPasskeyInput" aria-label="Show access key">
               <i class="fi fi-rr-eye"></i>
             </button>
           </div>
         </div>
         <div class="form-group" style="margin:2px 0 4px;">
           <label style="display:flex;align-items:center;gap:8px;font-weight:500;font-size:12.5px;cursor:pointer;">
-            <input id="loginRememberMe" type="checkbox" checked />
+            <input id="passkeyRememberMe" type="checkbox" checked />
             <span>Keep me signed in on this device (30 days)</span>
           </label>
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%;padding:11px;margin-top:4px;">
-          <i class="fi fi-rr-unlock"></i>
-          <span>Sign In to CRM</span>
+        <button type="submit" id="passkeyLoginSubmitBtn" class="btn btn-primary" style="width:100%;padding:11px;margin-top:4px;">
+          <i class="fi fi-rr-key"></i>
+          <span>Sign In with Access Key</span>
         </button>
       </form>
 

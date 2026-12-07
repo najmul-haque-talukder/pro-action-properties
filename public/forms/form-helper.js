@@ -268,10 +268,14 @@
       try {
         const fd = new FormData();
         const checkboxesByName = new Map();
+        const selectedFiles = [];
         Array.from(form.elements).forEach((el) => {
           if (!el.name || el.disabled) return;
           if (el.type === 'file') {
-            Array.from(el.files || []).forEach((f) => fd.append('files', f));
+            Array.from(el.files || []).forEach((f) => {
+              selectedFiles.push(f);
+              fd.append('files', f);
+            });
             return;
           }
           if (el.type === 'checkbox') {
@@ -287,6 +291,15 @@
             fd.append(el.name, el.value.trim ? el.value.trim() : el.value);
           }
         });
+
+        if (selectedFiles.length > 15) {
+          throw new Error('Too many files selected (maximum 15 files per submission).');
+        }
+        const oversized = selectedFiles.find((f) => f.size > 25 * 1024 * 1024);
+        if (oversized) {
+          throw new Error(`File "${oversized.name}" exceeds the 25MB limit per file.`);
+        }
+
         checkboxesByName.forEach((vals, name) => {
           if (vals.length > 0) fd.append(name, vals.join(', '));
         });
@@ -301,8 +314,17 @@
           method: 'POST',
           body: fd
         });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Submission failed.');
+        const ct = res.headers.get('content-type') || '';
+        const data = ct.includes('application/json') ? await res.json() : { error: await res.text() };
+        if (!res.ok) {
+          if (res.status === 413) {
+            throw new Error('Uploaded file(s) exceed the server payload limit (try smaller files or fewer attachments at once).');
+          }
+          const cleanErr = typeof data?.error === 'string' && data.error.trim().startsWith('<')
+            ? `Upload failed (${res.status}).`
+            : data?.error;
+          throw new Error(cleanErr || `Submission failed (${res.status}).`);
+        }
 
         if (okBox) {
           const escHtml = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

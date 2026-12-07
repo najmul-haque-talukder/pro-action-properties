@@ -92,9 +92,13 @@ function setupTestApp(options = {}) {
 
   return {
     request,
-    close: () => {
-      app.closeDb();
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+    close: async () => {
+      await app.closeDb();
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // Ignore transient Windows temp folder locks during cleanup
+      }
     }
   };
 }
@@ -110,22 +114,21 @@ test('Seeds default admin amtaylor80@gmail.com with zero dummy properties, requi
     const unauthDash = await srv.request('GET', '/api/dashboard');
     assert.equal(unauthDash.status, 401);
 
-    // 2. Default Admin logs in with amtaylor80@gmail.com / Amtaylor80@ / PROACTION2026
-    const missingPasskeyLogin = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@' }
+    // 2. Default Admin logs in with ONLY email + password (no access key required alongside email/password)
+    const missingPwLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com' }
     });
-    assert.equal(missingPasskeyLogin.status, 400);
+    assert.equal(missingPwLogin.status, 400);
 
-    const wrongPasskeyLogin = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'WRONG' }
+    const wrongPwLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'WrongPassword' }
     });
-    assert.equal(wrongPasskeyLogin.status, 401);
+    assert.equal(wrongPwLogin.status, 401);
 
     const adminLogin = await srv.request('POST', '/api/auth/login', {
       body: {
         email: 'amtaylor80@gmail.com',
-        password: 'Amtaylor80@',
-        passkey: 'PROACTION2026'
+        password: 'Amtaylor80@'
       }
     });
     assert.equal(adminLogin.status, 200);
@@ -236,11 +239,15 @@ test('Seeds default admin amtaylor80@gmail.com with zero dummy properties, requi
     assert.equal(rotOk.status, 200);
 
     assert.equal(
-      (await srv.request('POST', '/api/auth/login', { body: { email: 'inspector@proaction.test', password: 'newpassword99', passkey: 'PROACTION2026' } })).status,
+      (await srv.request('POST', '/api/auth/login-passkey', { body: { passkey: 'PROACTION2026' } })).status,
       401
     );
     assert.equal(
-      (await srv.request('POST', '/api/auth/login', { body: { email: 'inspector@proaction.test', password: 'newpassword99', passkey: 'TEAM999' } })).status,
+      (await srv.request('POST', '/api/auth/login-passkey', { body: { passkey: 'TEAM999' } })).status,
+      200
+    );
+    assert.equal(
+      (await srv.request('POST', '/api/auth/login', { body: { email: 'inspector@proaction.test', password: 'newpassword99' } })).status,
       200
     );
   } finally {
@@ -1299,6 +1306,11 @@ test('custom Logo & Favicon upload, PDF low-opacity watermark embedding, and exe
     assert.equal(pdfRes.headers['content-type'], 'application/pdf');
     assert.ok(pdfRes.text.startsWith('%PDF-'));
 
+    const sigList = await srv.request('GET', `/api/signatures?propertyId=${encodeURIComponent(sellerRes.json.propertyId)}`, { token });
+    assert.equal(sigList.status, 200);
+    assert.ok(sigList.json.signatureRequests[0].agreement_body.includes('1. HOMEOWNER & SUBJECT PROPERTY DETAILS'));
+    assert.ok(sigList.json.signatureRequests[0].agreement_body.includes('Authorization to Communicate'));
+
     // 4. Verify favicon link in HTML pages and Document Report watermark styling in CSS/UI
     for (const p of ['/', '/lead-form.html', '/sign.html', '/forms/seller.html']) {
       const htmlRes = await srv.request('GET', p);
@@ -1327,6 +1339,88 @@ test('custom Logo & Favicon upload, PDF low-opacity watermark embedding, and exe
     const removed = await srv.request('POST', '/api/branding', { token, body: remFd });
     assert.equal(removed.status, 200);
     assert.equal(removed.json.hasLogo, false);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('file uploads use memoryStorage + DB primary storage across 15-file form uploads, properties, contacts, versions & signatures', async () => {
+  const srv = setupTestApp();
+  try {
+    // 1. Public Documents form accepts 8 files (> old 6-file limit)
+    const docsFd = new FormData();
+    docsFd.append('fullName', 'Multi Upload Client');
+    docsFd.append('email', 'multiupload@example.com');
+    docsFd.append('documentCategory', 'Short Sale Package');
+    for (let i = 1; i <= 8; i += 1) {
+      docsFd.append('files', new Blob([Buffer.from(`doc-content-${i}`)], { type: 'application/pdf' }), `statement-${i}.pdf`);
+    }
+    const formRes = await srv.request('POST', '/api/forms/documents', { body: docsFd });
+    assert.equal(formRes.status, 201);
+    assert.equal(formRes.json.attachments.length, 8);
+
+    // 2. Authenticated property, contact, version, and signature PDF uploads all persist to DB and download cleanly
+    const login = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
+    });
+    const token = login.json.token;
+
+    const propRes = await srv.request('POST', '/api/properties', {
+      token,
+      body: { address: '888 Memory Storage Way', sellerName: 'Multi Upload Client' }
+    });
+    assert.equal(propRes.status, 201);
+    const propId = propRes.json.property.id;
+
+    const propDocFd = new FormData();
+    propDocFd.append('file', new Blob([Buffer.from('hello-prop-doc')], { type: 'text/plain' }), 'notes (final).txt');
+    propDocFd.append('title', 'Inspection Notes');
+    const propDoc = await srv.request('POST', `/api/properties/${propId}/documents`, { token, body: propDocFd });
+    assert.equal(propDoc.status, 201);
+    const dlPropDoc = await srv.request('GET', propDoc.json.document.downloadUrl, { token });
+    assert.equal(dlPropDoc.status, 200);
+    assert.equal(dlPropDoc.text, 'hello-prop-doc');
+
+    const contactDocFd = new FormData();
+    contactDocFd.append('file', new Blob([Buffer.from('hello-contact-doc')], { type: 'application/pdf' }), 'id-card.pdf');
+    const contactDoc = await srv.request('POST', `/api/contacts/${formRes.json.contactId}/documents`, { token, body: contactDocFd });
+    assert.equal(contactDoc.status, 201);
+
+    const verFd = new FormData();
+    verFd.append('file', new Blob([Buffer.from('hello-contact-doc-v2')], { type: 'application/pdf' }), 'id-card-v2.pdf');
+    const verDoc = await srv.request('POST', `/api/documents/${contactDoc.json.document.id}/versions`, { token, body: verFd });
+    assert.equal(verDoc.status, 201);
+    assert.equal(verDoc.json.document.version_number, 2);
+
+    const dlVer = await srv.request('GET', verDoc.json.document.downloadUrl, { token });
+    assert.equal(dlVer.status, 200);
+    assert.equal(dlVer.text, 'hello-contact-doc-v2');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('access-key-only login option authenticates cleanly with valid passkey and rejects invalid keys', async () => {
+  const srv = setupTestApp();
+  try {
+    const htmlRes = await srv.request('GET', '/');
+    assert.equal(htmlRes.status, 200);
+    assert.ok(htmlRes.text.includes('tabPasskeyBtn'));
+    assert.ok(htmlRes.text.includes('passkeyLoginForm'));
+
+    const blankRes = await srv.request('POST', '/api/auth/login-passkey', { body: { passkey: '' } });
+    assert.equal(blankRes.status, 400);
+
+    const wrongRes = await srv.request('POST', '/api/auth/login-passkey', { body: { passkey: 'WRONG-KEY' } });
+    assert.equal(wrongRes.status, 401);
+
+    const okRes = await srv.request('POST', '/api/auth/login-passkey', { body: { passkey: 'PROACTION2026', rememberMe: true } });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.json.user.role, 'Admin');
+    assert.ok(okRes.json.token);
+
+    const dash = await srv.request('GET', '/api/dashboard', { token: okRes.json.token });
+    assert.equal(dash.status, 200);
   } finally {
     await srv.close();
   }

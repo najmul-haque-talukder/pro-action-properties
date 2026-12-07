@@ -531,9 +531,9 @@ function createApp(options = {}) {
   }));
 
   app.post('/api/auth/login', ah(async (req, res) => {
-    const { email, password, passkey = '', rememberMe = true } = req.body || {};
-    if (!email || !password || !String(passkey || '').trim()) {
-      return res.status(400).json({ error: 'Email, password, and Login Passkey are required.' });
+    const { email, password, rememberMe = true } = req.body || {};
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
     }
     const cleanEmail = String(email).trim().toLowerCase();
     const user = await db.get('SELECT * FROM team_members WHERE lower(email) = ?', [cleanEmail]);
@@ -547,9 +547,8 @@ function createApp(options = {}) {
     }
 
     const passwordOk = Boolean(user && verifyPassword(password, user.password_hash));
-    const passkeyOk = await verifyLoginPasskey(passkey);
 
-    if (!passwordOk || !passkeyOk) {
+    if (!passwordOk) {
       if (user) {
         const nextFails = Number(user.failed_login_count || 0) + 1;
         if (nextFails >= 5) {
@@ -564,15 +563,15 @@ function createApp(options = {}) {
         await recordAuthAudit({
           userId: user.id,
           email: cleanEmail,
-          eventType: passwordOk ? 'login_passkey_failed' : 'login_failed',
+          eventType: 'login_failed',
           req,
-          details: `${passwordOk ? 'Invalid Login Passkey' : 'Invalid password'} (Attempt ${nextFails} of 5)`
+          details: `Invalid password (Attempt ${nextFails} of 5)`
         });
       } else {
         await recordAuthAudit({ email: cleanEmail, eventType: 'login_failed', req, details: 'Unknown email' });
       }
       return res.status(401).json({
-        error: passwordOk && !passkeyOk ? 'Invalid Login Passkey.' : 'Invalid email, password, or Login Passkey.'
+        error: 'Invalid email or password.'
       });
     }
 
@@ -584,6 +583,66 @@ function createApp(options = {}) {
     const now = new Date().toISOString();
     await db.run('UPDATE team_members SET failed_login_count = 0, locked_until = NULL, last_login_at = ? WHERE id = ?', [now, user.id]);
     await recordAuthAudit({ userId: user.id, email: cleanEmail, eventType: 'login_success', req, details: rememberMe ? 'Remember me enabled (30d)' : 'Session only (12h)' });
+
+    const token = await createSession(req, res, user.id, Boolean(rememberMe));
+    const freshUser = await db.get('SELECT * FROM team_members WHERE id = ?', [user.id]);
+    res.json({ user: sanitizeUser(freshUser), token });
+  }));
+
+  const passkeyFailTracker = new Map();
+
+  app.post('/api/auth/login-passkey', ah(async (req, res) => {
+    const { passkey = '', rememberMe = true } = req.body || {};
+    const cleanKey = String(passkey || '').trim();
+    if (!cleanKey) {
+      return res.status(400).json({ error: 'Login Access Key is required.' });
+    }
+
+    const clientIp = req.ip || req.headers['x-forwarded-for'] || 'unknown';
+    const track = passkeyFailTracker.get(clientIp);
+    if (track && track.lockedUntil > Date.now()) {
+      const minsLeft = Math.max(1, Math.ceil((track.lockedUntil - Date.now()) / 60000));
+      return res.status(429).json({
+        error: `Too many invalid Access Key attempts. Try again in ${minsLeft} minute(s).`
+      });
+    }
+
+    const passkeyOk = await verifyLoginPasskey(cleanKey);
+    if (!passkeyOk) {
+      const count = (track?.count || 0) + 1;
+      if (count >= 8) {
+        passkeyFailTracker.set(clientIp, { count, lockedUntil: Date.now() + 15 * 60 * 1000 });
+        await recordAuthAudit({ eventType: 'login_passkey_only_locked', req, details: 'Locked IP for 15 minutes after 8 failed Access Key attempts' });
+        return res.status(429).json({
+          error: 'Too many invalid Access Key attempts. Locked for 15 minutes.'
+        });
+      }
+      passkeyFailTracker.set(clientIp, { count, lockedUntil: 0 });
+      await recordAuthAudit({ eventType: 'login_passkey_only_failed', req, details: `Invalid Access Key attempt (${count}/8)` });
+      return res.status(401).json({ error: 'Invalid Login Access Key.' });
+    }
+
+    passkeyFailTracker.delete(clientIp);
+
+    const user = await db.get(
+      `SELECT * FROM team_members
+       WHERE is_active = 1
+       ORDER BY CASE WHEN role = 'Admin' THEN 0 ELSE 1 END, created_at ASC
+       LIMIT 1`
+    );
+    if (!user) {
+      return res.status(403).json({ error: 'No active account found. Please create an Admin account first.' });
+    }
+
+    const now = new Date().toISOString();
+    await db.run('UPDATE team_members SET failed_login_count = 0, locked_until = NULL, last_login_at = ? WHERE id = ?', [now, user.id]);
+    await recordAuthAudit({
+      userId: user.id,
+      email: user.email,
+      eventType: 'login_passkey_only_success',
+      req,
+      details: `Signed in using Access Key only (${rememberMe ? '30d' : '12h'})`
+    });
 
     const token = await createSession(req, res, user.id, Boolean(rememberMe));
     const freshUser = await db.get('SELECT * FROM team_members WHERE id = ?', [user.id]);

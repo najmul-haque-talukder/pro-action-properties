@@ -878,27 +878,50 @@ function registerCrmModules({
           const sigReqId = uid('sig');
           const sigToken = crypto.randomBytes(24).toString('hex');
           const sigTitle = String(body.signatureTitle || 'Seller Authorization & Information Release Agreement').trim();
-            const consentText = 'I agree that my electronic signature above is legally binding under ESIGN/UETA.';
-            const agreementBody = `Form Type: ${formType.toUpperCase()}\nClient: ${fullName} (${email || phone})\nProperty: ${propAddress || 'N/A'}\nSubmitted via Public Form (${submissionId}).`;
-            const branding = await getBrandingSettings();
-            const signedPdfBuffer = await generateSignedPdf({
-              sourcePdfBuffer: null,
-              title: sigTitle,
-              agreementType: sigTitle,
-              agreementBody,
-              signerName: fullName,
-              signerEmail: email || phone,
-              signedAt: now,
-              signerIp: req.ip || '',
-              signerUserAgent: req.headers['user-agent'] || '',
-              documentSha256: crypto.createHash('sha256').update(agreementBody).digest('hex'),
-              consentText,
-              signaturePngBuffer: sigPngBuffer,
-              requestId: sigReqId,
-              brandName: branding.brandName,
-              logoBuffer: branding.logoBuffer,
-              logoMime: branding.logoMime
-            });
+          const consentText = 'I agree to conduct this transaction electronically under the U.S. ESIGN Act and UETA, verify my identity, and confirm that my electronic signature is legally binding on this Authorization Agreement.';
+          const branding = await getBrandingSettings();
+          const brandLabel = branding.brandName || 'ProAction Properties';
+          const fullAddress = [propAddress, body.city, body.state, body.zip].filter(Boolean).join(', ') || 'N/A';
+          const detailLines = [
+            '1. HOMEOWNER & SUBJECT PROPERTY DETAILS',
+            `Seller / Homeowner: ${fullName}`,
+            body.coOwnerName ? `Co-Owner / Co-Borrower: ${String(body.coOwnerName).trim()}` : null,
+            `Contact Email / Phone: ${[email, phone].filter(Boolean).join(' | ') || 'N/A'}`,
+            body.mailingAddress ? `Mailing Address: ${String(body.mailingAddress).trim()}` : null,
+            `Subject Property: ${fullAddress}`,
+            body.propertyType ? `Property Type / Occupancy: ${body.propertyType}${body.occupancy ? ` (${body.occupancy})` : ''}` : null,
+            body.lenderName ? `Lender / Servicer: ${String(body.lenderName).trim()}${body.loanNumber ? ` | Loan #: ${String(body.loanNumber).trim()}` : ''}` : null,
+            body.mortgageBalance ? `Mortgage Balance: $${Number(body.mortgageBalance).toLocaleString('en-US')}${body.paymentStatus ? ` (${body.paymentStatus})` : ''}` : null,
+            body.estimatedValue ? `Estimated Value / Repairs: $${Number(body.estimatedValue).toLocaleString('en-US')}${body.estimatedRepairs ? ` / $${Number(body.estimatedRepairs).toLocaleString('en-US')}` : ''}` : null,
+            body.foreclosureScheduled === 'Yes' ? `Foreclosure Auction Date: ${body.foreclosureDate || 'Scheduled'}${body.foreclosureCaseNumber ? ` | Case #: ${body.foreclosureCaseNumber}` : ''}` : null,
+            body.hardshipReasons ? `Hardship Factors: ${String(body.hardshipReasons).trim()}` : null,
+            body.hardshipReason ? `Hardship & Condition Summary: ${String(body.hardshipReason).trim()}` : null,
+            `Submission Reference: ${submissionId}`,
+            '',
+            '2. AUTHORIZATION TO RELEASE INFORMATION & SHORT-SALE TERMS',
+            `1. Authorization to Communicate: The undersigned Homeowner/Borrower ("Seller") hereby authorizes ${brandLabel} and its authorized representatives, transaction coordinators, and negotiators to communicate directly with Seller's mortgage lender(s), servicer(s), HOA, title company, and legal representatives regarding the loan(s) secured by the Subject Property.`,
+            '2. Scope of Information Release: The lender/servicer is authorized to release and discuss payoff statements, reinstatement quotes, loan balances, payment history, escrow balances, foreclosure status, BPO/appraisal valuations, and short-sale package status.',
+            `3. Electronic Execution & Certification: Seller certifies that all property, mortgage, and hardship disclosures submitted in this packet are true and accurate to the best of Seller's knowledge and agrees that this electronic signature has full legal force under the U.S. ESIGN Act and UETA.`
+          ].filter((v) => v !== null);
+          const agreementBody = detailLines.join('\n');
+          const signedPdfBuffer = await generateSignedPdf({
+            sourcePdfBuffer: null,
+            title: sigTitle,
+            agreementType: sigTitle,
+            agreementBody,
+            signerName: fullName,
+            signerEmail: email || phone,
+            signedAt: now,
+            signerIp: req.ip || '',
+            signerUserAgent: req.headers['user-agent'] || '',
+            documentSha256: crypto.createHash('sha256').update(agreementBody).digest('hex'),
+            consentText,
+            signaturePngBuffer: sigPngBuffer,
+            requestId: sigReqId,
+            brandName: brandLabel,
+            logoBuffer: branding.logoBuffer,
+            logoMime: branding.logoMime
+          });
 
             const signedSha256 = crypto.createHash('sha256').update(signedPdfBuffer).digest('hex');
             const safeSlug = sigTitle.replace(/[^a-zA-Z0-9._-]/g, '_');

@@ -130,18 +130,23 @@ function showAppShell() {
 function switchAuthTab(tab) {
   clearAuthMessages();
   const isLogin = tab === 'login';
+  const isPasskey = tab === 'passkey';
+  const isRegister = tab === 'register';
   document.getElementById('authTabs').classList.remove('hidden');
   document.getElementById('forgotPanel').classList.add('hidden');
   document.getElementById('tabLoginBtn').classList.toggle('active', isLogin);
-  document.getElementById('tabRegisterBtn').classList.toggle('active', !isLogin);
+  document.getElementById('tabPasskeyBtn')?.classList.toggle('active', isPasskey);
+  document.getElementById('tabRegisterBtn').classList.toggle('active', isRegister);
   document.getElementById('loginForm').classList.toggle('hidden', !isLogin);
-  document.getElementById('registerForm').classList.toggle('hidden', isLogin);
+  document.getElementById('passkeyLoginForm')?.classList.toggle('hidden', !isPasskey);
+  document.getElementById('registerForm').classList.toggle('hidden', !isRegister);
 }
 
 function openForgotPanel() {
   clearAuthMessages();
   document.getElementById('authTabs').classList.add('hidden');
   document.getElementById('loginForm').classList.add('hidden');
+  document.getElementById('passkeyLoginForm')?.classList.add('hidden');
   document.getElementById('registerForm').classList.add('hidden');
   document.getElementById('forgotPanel').classList.remove('hidden');
   document.getElementById('resetConfirmForm').classList.add('hidden');
@@ -3450,6 +3455,8 @@ function bindGlobalListeners() {
   });
 
   document.getElementById('tabLoginBtn').onclick = () => switchAuthTab('login');
+  document.getElementById('tabPasskeyBtn').onclick = () => switchAuthTab('passkey');
+  document.getElementById('quickAccessKeyLink')?.addEventListener('click', () => switchAuthTab('passkey'));
   document.getElementById('tabRegisterBtn').onclick = () => switchAuthTab('register');
   document.getElementById('openForgotPwBtn').onclick = openForgotPanel;
   document.getElementById('backToLoginBtn').onclick = () => switchAuthTab('login');
@@ -3464,7 +3471,6 @@ function bindGlobalListeners() {
         body: JSON.stringify({
           email: document.getElementById('loginEmail').value.trim(),
           password: document.getElementById('loginPassword').value,
-          passkey: document.getElementById('loginPasskey').value.trim(),
           rememberMe
         })
       });
@@ -3472,6 +3478,36 @@ function bindGlobalListeners() {
       await startAuthenticatedSession();
     } catch (err) {
       showAuthError(err.message);
+    }
+  };
+
+  document.getElementById('passkeyLoginForm').onsubmit = async (e) => {
+    e.preventDefault();
+    clearAuthMessages();
+    const btn = document.getElementById('passkeyLoginSubmitBtn');
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Signing in...';
+    }
+    try {
+      const rememberMe = Boolean(document.getElementById('passkeyRememberMe')?.checked);
+      const res = await api('/api/auth/login-passkey', {
+        method: 'POST',
+        body: JSON.stringify({
+          passkey: document.getElementById('onlyPasskeyInput').value.trim(),
+          rememberMe
+        })
+      });
+      if (res.token) setAuthToken(res.token, rememberMe);
+      await startAuthenticatedSession();
+    } catch (err) {
+      showAuthError(err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
     }
   };
 

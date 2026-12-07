@@ -151,7 +151,6 @@ export function createCrmModulesUi({
       'Create New Contact (with Duplicate Check)',
       `
         <div id="dupWarningBox" class="hidden" style="background:var(--warning-soft);border:1px solid #f5d28b;padding:12px;border-radius:10px;margin-bottom:12px;font-size:13px;"></div>
-        <div id="nvErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
         <div class="form-grid">
           <div class="form-group"><label>Full Name *</label><input id="ncName" class="input" required placeholder="Full Name" /></div>
           <div class="form-group"><label>Category *</label>
@@ -267,8 +266,7 @@ export function createCrmModulesUi({
             <button id="saveContactBtn" class="btn btn-primary btn-sm">${fi('check')} Save Changes</button>
           </div>
           <div class="card-body">
-            <div id="nvErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
-        <div class="form-grid">
+            <div class="form-grid">
               <div class="form-group"><label>Full Name</label><input id="cdName" class="input" value="${esc(c.full_name)}" /></div>
               <div class="form-group"><label>Category</label>
                 <select id="cdCategory" class="input-select">
@@ -771,7 +769,7 @@ export function createCrmModulesUi({
     openModal(
       'Prepare & Send Electronic Signature Request',
       `
-        <div id="nvErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
+        <div id="srErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
         <div class="form-grid">
           <div class="form-group"><label>Agreement Type *</label>
             <select id="srType" class="input-select">
@@ -812,6 +810,9 @@ export function createCrmModulesUi({
     };
     document.getElementById('srCancelBtn').onclick = closeModal;
     document.getElementById('srSendBtn').onclick = async () => {
+      const btn = document.getElementById('srSendBtn');
+      const errBox = document.getElementById('srErrBox');
+      if (errBox) errBox.classList.add('hidden');
       const fd = new FormData();
       fd.append('agreementType', document.getElementById('srType').value);
       fd.append('title', document.getElementById('srTitle').value.trim());
@@ -824,6 +825,9 @@ export function createCrmModulesUi({
       const f = document.getElementById('srPdfFile').files[0];
       if (f) fd.append('file', f);
 
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.textContent = 'Creating & Sending...';
       try {
         const res = await api('/api/signatures', { method: 'POST', body: fd });
         closeModal();
@@ -841,7 +845,10 @@ export function createCrmModulesUi({
           else if (state.view === 'property' && state.selectedPropertyId) renderPropertyDetail(state.selectedPropertyId);
         };
       } catch (err) {
+        if (errBox) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
         showToast(err.message, true);
+      } finally {
+        if (document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = origHtml; }
       }
     };
   }
