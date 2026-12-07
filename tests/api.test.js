@@ -110,11 +110,22 @@ test('Seeds default admin amtaylor80@gmail.com with zero dummy properties, requi
     const unauthDash = await srv.request('GET', '/api/dashboard');
     assert.equal(unauthDash.status, 401);
 
-    // 2. Default Admin logs in with amtaylor80@gmail.com / Amtaylor80@
+    // 2. Default Admin logs in with amtaylor80@gmail.com / Amtaylor80@ / PROACTION2026
+    const missingPasskeyLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@' }
+    });
+    assert.equal(missingPasskeyLogin.status, 400);
+
+    const wrongPasskeyLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'WRONG' }
+    });
+    assert.equal(wrongPasskeyLogin.status, 401);
+
     const adminLogin = await srv.request('POST', '/api/auth/login', {
       body: {
         email: 'amtaylor80@gmail.com',
-        password: 'Amtaylor80@'
+        password: 'Amtaylor80@',
+        passkey: 'PROACTION2026'
       }
     });
     assert.equal(adminLogin.status, 200);
@@ -127,12 +138,22 @@ test('Seeds default admin amtaylor80@gmail.com with zero dummy properties, requi
     assert.equal(propsRes.status, 200);
     assert.equal(propsRes.json.properties.length, 0);
 
-    // 4. Subsequent public self-registration cannot become Admin
+    // 4. Subsequent public self-registration requires Login Access Passkey & cannot become Admin
+    const regNoPasskey = await srv.request('POST', '/api/auth/register', {
+      body: {
+        name: 'Unauthorized User',
+        email: 'unauth@proaction.test',
+        password: 'password123'
+      }
+    });
+    assert.equal(regNoPasskey.status, 403);
+
     const regTC = await srv.request('POST', '/api/auth/register', {
       body: {
         name: 'Coordinator User',
         email: 'tc@proaction.test',
         password: 'password123',
+        passkey: 'PROACTION2026',
         role: 'Admin' // attempt escalation
       }
     });
@@ -154,7 +175,7 @@ test('Seeds default admin amtaylor80@gmail.com with zero dummy properties, requi
     assert.equal(createInspector.json.user.role, 'Field Inspector');
 
     const loginRes = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'inspector@proaction.test', password: 'secret123' }
+      body: { email: 'inspector@proaction.test', password: 'secret123', passkey: 'PROACTION2026' }
     });
     assert.equal(loginRes.status, 200);
     const inspectorToken = loginRes.json.token;
@@ -166,7 +187,7 @@ test('Seeds default admin amtaylor80@gmail.com with zero dummy properties, requi
 
     // 7. Forgot password & reset password flow
     const loginAgain = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'inspector@proaction.test', password: 'secret123' }
+      body: { email: 'inspector@proaction.test', password: 'secret123', passkey: 'PROACTION2026' }
     });
     const oldToken = loginAgain.json.token;
 
@@ -192,14 +213,36 @@ test('Seeds default admin amtaylor80@gmail.com with zero dummy properties, requi
 
     // Old password fails, new password succeeds
     const failOldPw = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'inspector@proaction.test', password: 'secret123' }
+      body: { email: 'inspector@proaction.test', password: 'secret123', passkey: 'PROACTION2026' }
     });
     assert.equal(failOldPw.status, 401);
 
     const okNewPw = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'inspector@proaction.test', password: 'newpassword99' }
+      body: { email: 'inspector@proaction.test', password: 'newpassword99', passkey: 'PROACTION2026' }
     });
     assert.equal(okNewPw.status, 200);
+
+    // 8. Admin updates Login Access Passkey -> old passkey stops working, new passkey works
+    const rotFail = await srv.request('PUT', '/api/security/login-passkey', {
+      token: adminToken,
+      body: { currentPassword: 'Wrong', newPasskey: 'TEAM999' }
+    });
+    assert.equal(rotFail.status, 401);
+
+    const rotOk = await srv.request('PUT', '/api/security/login-passkey', {
+      token: adminToken,
+      body: { currentPassword: 'Amtaylor80@', newPasskey: 'TEAM999' }
+    });
+    assert.equal(rotOk.status, 200);
+
+    assert.equal(
+      (await srv.request('POST', '/api/auth/login', { body: { email: 'inspector@proaction.test', password: 'newpassword99', passkey: 'PROACTION2026' } })).status,
+      401
+    );
+    assert.equal(
+      (await srv.request('POST', '/api/auth/login', { body: { email: 'inspector@proaction.test', password: 'newpassword99', passkey: 'TEAM999' } })).status,
+      200
+    );
   } finally {
     srv.close();
   }
@@ -209,7 +252,7 @@ test('12 stages & exact template checklist items match requirements', async () =
   const srv = setupTestApp();
   try {
     const login = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@' }
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
     });
     const token = login.json.token;
 
@@ -317,7 +360,7 @@ test('Modifying stage template does NOT alter existing deals unless explicitly c
   const srv = setupTestApp();
   try {
     const login = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@' }
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
     });
     const token = login.json.token;
 
@@ -366,7 +409,7 @@ test('Document upload enforces role-based access restrictions, reminders, forecl
   const srv = setupTestApp();
   try {
     const adminLogin = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@' }
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
     });
     const adminToken = adminLogin.json.token;
 
@@ -375,7 +418,7 @@ test('Document upload enforces role-based access restrictions, reminders, forecl
       body: { name: 'Inspector', email: 'insp@test.com', password: 'password123', role: 'Field Inspector' }
     });
     const inspLogin = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'insp@test.com', password: 'password123' }
+      body: { email: 'insp@test.com', password: 'password123', passkey: 'PROACTION2026' }
     });
     const inspToken = inspLogin.json.token;
 
@@ -469,7 +512,7 @@ test('Supports creating custom pipelines and stages, isolated stage checklists, 
   const srv = setupTestApp();
   try {
     const adminLogin = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@' }
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
     });
     const token = adminLogin.json.token;
 
@@ -519,6 +562,7 @@ test('Supports creating custom pipelines and stages, isolated stage checklists, 
     assert.equal(patchStage.status, 200);
     assert.equal(patchStage.json.stage.name, 'Renamed Temp Stage');
 
+    // Stage delete succeeds directly with single confirmation
     const delStage = await srv.request('DELETE', `/api/stages/${tempStage.id}`, { token });
     assert.equal(delStage.status, 200);
 
@@ -559,7 +603,7 @@ test('full CRM lifecycle: contacts, 4 public forms, multi-opportunity linking, v
   const srv = setupTestApp();
   try {
     const adminLogin = await srv.request('POST', '/api/auth/login', {
-      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@' }
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
     });
     const token = adminLogin.json.token;
 
@@ -569,6 +613,7 @@ test('full CRM lifecycle: contacts, 4 public forms, multi-opportunity linking, v
         name: 'Taylor Coordinator',
         email: 'taylor@proaction.test',
         password: 'password123',
+        passkey: 'PROACTION2026',
         role: 'Transaction Coordinator',
         title: 'TC'
       }
@@ -601,7 +646,16 @@ test('full CRM lifecycle: contacts, 4 public forms, multi-opportunity linking, v
     const sellerContactId = nlRes.json.contact.id;
     const prop1Id = nlRes.json.propertyId;
 
-    // 2. Public Form 2: Seller Information Form for same email preserves BOTH submissions without overwriting
+    // 2. Public Form 2: Seller Information & Authorization Form rejects missing signature (400),
+    // and when signed preserves BOTH submissions without overwriting
+    const sampleSigPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAALElEQVR42mP8z8BQz0BAwMDAwMDIQCRgJEYR0QpwApgRTAqmCV0B0QpQ3gQA8wYICd2x5fUAAAAASUVORK5CYII=';
+    const unsignedSellerFd = new FormData();
+    unsignedSellerFd.append('fullName', 'Jordan Seller');
+    unsignedSellerFd.append('email', 'jordan.seller@example.com');
+    unsignedSellerFd.append('address', '742 Evergreen Terrace');
+    const unsignedSlRes = await srv.request('POST', '/api/forms/seller', { body: unsignedSellerFd });
+    assert.equal(unsignedSlRes.status, 400);
+
     const sellerFd = new FormData();
     sellerFd.append('fullName', 'Jordan Seller');
     sellerFd.append('email', 'jordan.seller@example.com');
@@ -612,10 +666,13 @@ test('full CRM lifecycle: contacts, 4 public forms, multi-opportunity linking, v
     sellerFd.append('occupancy', 'Owner-Occupied');
     sellerFd.append('hardshipReason', 'Medical bills & job transition');
     sellerFd.append('propertyId', prop1Id);
+    sellerFd.append('signatureConsentAccepted', 'true');
+    sellerFd.append('signatureDataUrl', sampleSigPng);
 
     const slRes = await srv.request('POST', '/api/forms/seller', { body: sellerFd });
     assert.equal(slRes.status, 201);
     assert.equal(slRes.json.contact.id, sellerContactId);
+    assert.ok(slRes.json.signedDocumentId, 'Signed seller submission should generate signed authorization PDF');
 
     const contactDetail = (await srv.request('GET', `/api/contacts/${sellerContactId}`, { token })).json;
     assert.equal(contactDetail.submissions.length, 2, 'Both public form submissions must be preserved');
@@ -785,6 +842,492 @@ test('full CRM lifecycle: contacts, 4 public forms, multi-opportunity linking, v
       assert.equal(pageRes.status, 200, `${urlPath} should return 200 OK`);
     }
   } finally {
-    srv.close();
+    await srv.close();
+  }
+});
+
+test('stateless hosting readiness: health metadata, DB-stored file_data retrieval without disk, and Vercel api/index.js handler export', async () => {
+  const srv = setupTestApp();
+  try {
+    const health = await srv.request('GET', '/api/health');
+    assert.equal(health.status, 200);
+    assert.equal(health.json.ok, true);
+    assert.equal(health.json.databaseDriver, 'sqlite');
+
+    const adminLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
+    });
+    const token = adminLogin.json.token;
+
+    const propRes = await srv.request('POST', '/api/properties', {
+      token,
+      body: { address: '500 Serverless Cloud Ave', city: 'Miami', state: 'FL' }
+    });
+    const propId = propRes.json.property.id;
+
+    // Upload a file, verify DB blob serves it even if ephemeral disk files disappear
+    const fd = new FormData();
+    fd.append('title', 'Cloud Contract PDF');
+    fd.append('category', 'Contracts & Agreements');
+    fd.append('file', new Blob(['Cloud stored contract bytes'], { type: 'application/pdf' }), 'cloud-contract.pdf');
+    const upRes = await srv.request('POST', `/api/properties/${propId}/documents`, { token, body: fd });
+    assert.equal(upRes.status, 201);
+    const docId = upRes.json.document.id;
+
+    // Confirm /api/properties/:id does not leak raw binary file_data in JSON list
+    const detail = (await srv.request('GET', `/api/properties/${propId}`, { token })).json;
+    assert.equal(detail.documents[0].file_data, undefined);
+
+    // Download serves straight from DB file_data
+    const dlRes = await srv.request('GET', `/api/documents/${docId}/download`, { token });
+    assert.equal(dlRes.status, 200);
+    assert.equal(dlRes.text, 'Cloud stored contract bytes');
+
+    // Verify Vercel serverless entry exports Express handler cleanly
+    const vercelApp = require('../api/index');
+    assert.equal(typeof vercelApp, 'function');
+    if (vercelApp.closeDb) await vercelApp.closeDb();
+  } finally {
+    await srv.close();
+  }
+});
+
+test('production auth security: team invitations, brute-force lockout + admin unlock, multi-device sessions, emailed reset & audit logs', async () => {
+  const srv = setupTestApp();
+  try {
+    const adminLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026', rememberMe: true }
+    });
+    assert.equal(adminLogin.status, 200);
+    const adminToken = adminLogin.json.token;
+
+    // 1. Admin invites a new Acquisitions specialist via secure invite token
+    const invRes = await srv.request('POST', '/api/auth/invitations', {
+      token: adminToken,
+      body: { email: 'acq@proaction.test', name: 'Alex Acq', role: 'Acquisitions', title: 'Lead Buyer' }
+    });
+    assert.equal(invRes.status, 201);
+    const inviteToken = invRes.json.invitation.invite_token;
+
+    const invInfo = await srv.request('GET', `/api/auth/invite/${inviteToken}`);
+    assert.equal(invInfo.status, 200);
+    assert.equal(invInfo.json.role, 'Acquisitions');
+
+    // Mismatched email rejected
+    const badReg = await srv.request('POST', '/api/auth/register', {
+      body: { name: 'Wrong Email', email: 'other@proaction.test', password: 'password123', inviteToken }
+    });
+    assert.equal(badReg.status, 400);
+
+    // Valid invited registration receives invited role & marks invite accepted
+    const goodReg = await srv.request('POST', '/api/auth/register', {
+      body: { name: 'Alex Acq', email: 'acq@proaction.test', password: 'AcqPassword1!', inviteToken }
+    });
+    assert.equal(goodReg.status, 201);
+    assert.equal(goodReg.json.user.role, 'Acquisitions');
+    const acqUserId = goodReg.json.user.id;
+    const acqToken1 = goodReg.json.token;
+
+    // Second login creates second device session
+    const acqLogin2 = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'acq@proaction.test', password: 'AcqPassword1!', passkey: 'PROACTION2026', rememberMe: false }
+    });
+    assert.equal(acqLogin2.status, 200);
+    const acqToken2 = acqLogin2.json.token;
+
+    // List active sessions & revoke other session cleanly
+    const sessionsRes = await srv.request('GET', '/api/auth/sessions', { token: acqToken2 });
+    assert.equal(sessionsRes.status, 200);
+    assert.equal(sessionsRes.json.sessions.length, 2);
+    const otherSess = sessionsRes.json.sessions.find((s) => !s.isCurrent);
+    assert.ok(otherSess);
+
+    const revokeRes = await srv.request('DELETE', `/api/auth/sessions/${otherSess.sessionKey}`, {
+      token: acqToken2
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const checkRevoked = await srv.request('GET', '/api/auth/me', { token: acqToken1 });
+    assert.equal(checkRevoked.status, 401);
+    const checkCurrent = await srv.request('GET', '/api/auth/me', { token: acqToken2 });
+    assert.equal(checkCurrent.status, 200);
+
+    // 2. Brute-force lockout after 5 wrong password attempts
+    for (let i = 0; i < 4; i += 1) {
+      const failRes = await srv.request('POST', '/api/auth/login', {
+        body: { email: 'acq@proaction.test', password: 'WrongPassword!', passkey: 'PROACTION2026' }
+      });
+      assert.equal(failRes.status, 401);
+    }
+    const lockRes = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'acq@proaction.test', password: 'WrongPassword!', passkey: 'PROACTION2026' }
+    });
+    assert.equal(lockRes.status, 429);
+
+    // Correct password is blocked while locked
+    const blockedGoodPw = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'acq@proaction.test', password: 'AcqPassword1!', passkey: 'PROACTION2026' }
+    });
+    assert.equal(blockedGoodPw.status, 429);
+
+    // Admin unlocks account -> login succeeds immediately
+    const unlockRes = await srv.request('PATCH', `/api/users/${acqUserId}`, {
+      token: adminToken,
+      body: { unlock: true }
+    });
+    assert.equal(unlockRes.status, 200);
+
+    const unlockedLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'acq@proaction.test', password: 'AcqPassword1!', passkey: 'PROACTION2026' }
+    });
+    assert.equal(unlockedLogin.status, 200);
+
+    // 3. Logout-all & Security Audit Log verification
+    await srv.request('POST', '/api/auth/logout-all', { token: unlockedLogin.json.token, body: { keepCurrent: false } });
+    const afterLogoutAll = await srv.request('GET', '/api/auth/me', { token: unlockedLogin.json.token });
+    assert.equal(afterLogoutAll.status, 401);
+
+    const auditLogs = (await srv.request('GET', '/api/auth/audit-logs', { token: adminToken })).json.logs;
+    assert.ok(auditLogs.some((l) => l.event_type === 'invite_created'));
+    assert.ok(auditLogs.some((l) => l.event_type === 'invite_accepted'));
+    assert.ok(auditLogs.some((l) => l.event_type === 'account_locked'));
+    assert.ok(auditLogs.some((l) => l.event_type === 'logout_all'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('public forms directory hub, universal embed.js script, ?embed=1 support, and cross-origin CORS headers', async () => {
+  const srv = setupTestApp();
+  try {
+    const hubRes = await srv.request('GET', '/forms/index.html');
+    assert.equal(hubRes.status, 200);
+    assert.ok(hubRes.text.includes('New Lead Registration Form'));
+    assert.ok(hubRes.text.includes('Investor Information Form'));
+
+    const embedJsRes = await srv.request('GET', '/forms/embed.js');
+    assert.equal(embedJsRes.status, 200);
+    assert.equal(embedJsRes.headers['access-control-allow-origin'], '*');
+    assert.ok(embedJsRes.text.includes('data-proaction-form'));
+
+    const helperRes = await srv.request('GET', '/forms/form-helper.js');
+    assert.equal(helperRes.status, 200);
+    assert.ok(helperRes.text.includes('proaction-form-resize'));
+
+    // Cross-origin OPTIONS preflight & POST CORS check on public forms API
+    const preflight = await srv.request('OPTIONS', '/api/forms/seller');
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers['access-control-allow-origin'], '*');
+  } finally {
+    await srv.close();
+  }
+});
+
+test('mandatory signature on Seller Authorization form only (none on ordinary intake forms), assignment notifications & form UI polish', async () => {
+  const srv = setupTestApp();
+  try {
+    const adminLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
+    });
+    const adminToken = adminLogin.json.token;
+
+    const tcRes = await srv.request('POST', '/api/users', {
+      token: adminToken,
+      body: { name: 'Notif TC', email: 'notiftc@proaction.test', password: 'password123', role: 'Transaction Coordinator' }
+    });
+    const tcUserId = tcRes.json.user.id;
+    const tcLogin = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'notiftc@proaction.test', password: 'password123', passkey: 'PROACTION2026' }
+    });
+    const tcToken = tcLogin.json.token;
+
+    // Unsigned Seller form must be rejected (mandatory Seller Authorization signature)
+    const unsignedFd = new FormData();
+    unsignedFd.append('fullName', 'Riley Unsigned');
+    unsignedFd.append('email', 'riley.unsigned@example.com');
+    unsignedFd.append('address', '321 Harbor View');
+    const rejRes = await srv.request('POST', '/api/forms/seller', { body: unsignedFd });
+    assert.equal(rejRes.status, 400);
+
+    // Submit Seller Form WITH mandatory electronic signature
+    const samplePngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAALElEQVR42mP8z8BQz0BAwMDAwMDIQCRgJEYR0QpwApgRTAqmCV0B0QpQ3gQA8wYICd2x5fUAAAAASUVORK5CYII=';
+    const sellerFd = new FormData();
+    sellerFd.append('fullName', 'Riley SignedSeller');
+    sellerFd.append('email', 'riley.seller@example.com');
+    sellerFd.append('address', '321 Harbor View');
+    sellerFd.append('city', 'Tampa');
+    sellerFd.append('state', 'FL');
+    sellerFd.append('zip', '33602');
+    sellerFd.append('signatureTitle', 'Seller Authorization & Information Release Agreement');
+    sellerFd.append('signatureConsentAccepted', 'true');
+    sellerFd.append('signatureDataUrl', samplePngDataUrl);
+
+    const formRes = await srv.request('POST', '/api/forms/seller', { body: sellerFd });
+    assert.equal(formRes.status, 201);
+    assert.ok(formRes.json.signedDocumentId, 'Mandatory Seller signature must generate & attach signed PDF');
+
+    const propDetail = (await srv.request('GET', `/api/properties/${formRes.json.propertyId}`, { token: adminToken })).json;
+    const signedDoc = propDetail.documents.find((d) => d.id === formRes.json.signedDocumentId);
+    assert.ok(signedDoc);
+    assert.equal(signedDoc.status, 'Signed');
+
+    // Add custom checklist item & reminder assigned to Notif TC -> triggers notifications
+    const chkRes = await srv.request('POST', `/api/properties/${formRes.json.propertyId}/checklists`, {
+      token: adminToken,
+      body: { stageId: 1, title: 'Call Servicer for Hardship Packet', assignedToId: tcUserId, dueDate: '2026-12-20' }
+    });
+    assert.equal(chkRes.status, 201);
+
+    const remRes = await srv.request('POST', `/api/properties/${formRes.json.propertyId}/reminders`, {
+      token: adminToken,
+      body: { title: 'Follow up with Lender Rep', dueAt: new Date(Date.now() + 86400000).toISOString(), assignedToId: tcUserId }
+    });
+    assert.equal(remRes.status, 201);
+
+    const tcNotifs = (await srv.request('GET', '/api/notifications', { token: tcToken })).json.notifications;
+    assert.ok(tcNotifs.some((n) => n.title.includes('New Task Assigned')));
+    assert.ok(tcNotifs.some((n) => n.title.includes('Reminder Assigned')));
+
+    // Verify upgraded form CSS & signature placement: mandatory on seller.html ONLY, none on ordinary intake forms
+    const cssRes = await srv.request('GET', '/styles.css');
+    assert.ok(cssRes.text.includes('.choice-pill'));
+    assert.ok(cssRes.text.includes('.form-sig-pad-wrap'));
+
+    const sellerPage = await srv.request('GET', '/forms/seller.html');
+    assert.equal(sellerPage.status, 200);
+    assert.ok(sellerPage.text.includes('data-required-signature="true"'));
+    assert.ok(sellerPage.text.includes('choice-pill'));
+
+    for (const fPath of ['/forms/new-lead.html', '/forms/buyer.html', '/forms/investor.html']) {
+      const fRes = await srv.request('GET', fPath);
+      assert.equal(fRes.status, 200);
+      assert.ok(!fRes.text.includes('data-optional-signature'));
+      assert.ok(!fRes.text.includes('data-required-signature'));
+      assert.ok(fRes.text.includes('choice-pill'));
+    }
+  } finally {
+    await srv.close();
+  }
+});
+
+test('single-confirmation deletes across stage, reminder, pipeline, property, and contact (no delete passkey)', async () => {
+  const srv = setupTestApp();
+  try {
+    const login = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
+    });
+    const token = login.json.token;
+
+    const contactRes = await srv.request('POST', '/api/contacts', {
+      token,
+      body: { fullName: 'Delete Test Contact', email: 'deltest@example.com', category: 'Seller' }
+    });
+    const contactId = contactRes.json.contact.id;
+
+    const propRes = await srv.request('POST', '/api/properties', {
+      token,
+      body: { address: '123 Delete Guard Way', sellerName: 'Delete Owner' }
+    });
+    const propId = propRes.json.property.id;
+
+    const remRes = await srv.request('POST', `/api/properties/${propId}/reminders`, {
+      token,
+      body: { title: 'Test Reminder', dueAt: new Date(Date.now() + 3600000).toISOString() }
+    });
+    const remId = remRes.json.reminder.id;
+
+    const pipRes = await srv.request('POST', '/api/pipelines', {
+      token,
+      body: {
+        name: 'Temp Guard Pipeline',
+        stages: [{ name: 'Step A' }, { name: 'Step B' }]
+      }
+    });
+    assert.equal(pipRes.status, 201);
+    const pipId = pipRes.json.pipeline.id;
+    const stageAId = pipRes.json.pipeline.stages[0].id;
+
+    // Single confirmation deletes work cleanly across stage, reminder, pipeline, property, and contact
+    assert.equal((await srv.request('DELETE', `/api/stages/${stageAId}`, { token })).status, 200);
+    assert.equal((await srv.request('DELETE', `/api/reminders/${remId}`, { token })).status, 200);
+    assert.equal((await srv.request('DELETE', `/api/pipelines/${pipId}`, { token })).status, 200);
+    assert.equal((await srv.request('DELETE', `/api/properties/${propId}`, { token })).status, 200);
+    assert.equal((await srv.request('DELETE', `/api/contacts/${contactId}`, { token })).status, 200);
+  } finally {
+    await srv.close();
+  }
+});
+
+test('contact & document upload collection pages and bulk CSV lead import', async () => {
+  const srv = setupTestApp();
+  try {
+    // 1. Verify collection pages serve cleanly
+    for (const p of ['/forms/contact.html', '/forms/documents.html']) {
+      const pageRes = await srv.request('GET', p);
+      assert.equal(pageRes.status, 200, `Expected ${p} to return 200`);
+    }
+    const embedRes = await srv.request('GET', '/forms/embed.js');
+    assert.ok(embedRes.text.includes("contact: '/forms/contact.html'"));
+    assert.ok(embedRes.text.includes("documents: '/forms/documents.html'"));
+
+    // 2. Contact Us public form works without street address
+    const contactFd = new FormData();
+    contactFd.append('fullName', 'Pat Homeowner');
+    contactFd.append('email', 'pat.homeowner@example.com');
+    contactFd.append('contactCategory', 'Seller');
+    contactFd.append('message', 'Need short sale consultation');
+    const cFormRes = await srv.request('POST', '/api/forms/contact', { body: contactFd });
+    assert.equal(cFormRes.status, 201);
+    assert.ok(cFormRes.json.contact.id);
+
+    // 3. Authenticate as Admin & test CSV Lead Import
+    const login = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
+    });
+    const token = login.json.token;
+
+    const tplRes = await srv.request('GET', '/api/leads/import-template.csv', { token });
+    assert.equal(tplRes.status, 200);
+    assert.ok(tplRes.text.includes('fullName,email,phone,address'));
+
+    const csvPayload = [
+      'fullName,email,phone,address,city,state,zip,estimatedValue,mortgageBalance,lenderName,foreclosureDate,referralSource,category,notes',
+      '"Elena Gomez","elena.csv@example.com","(813) 555-7701","901 Magnolia Blvd","Tampa","FL","33606","$380,000","$415,000","Shellpoint","2026-12-30","Direct Mail","Seller","Needs fast package"',
+      '"Marcus Investor","marcus.csv@example.com","(407) 555-8802","","","","","$500,000","","Liquid Cash","","Buyers List","Investor","Cash buyer Central FL"',
+      '"","","","","Tampa","","","","","","","","","Missing name, address, email, and phone"'
+    ].join('\n');
+
+    const csvFd = new FormData();
+    csvFd.append('file', new Blob([csvPayload], { type: 'text/csv' }), 'leads.csv');
+    csvFd.append('defaultCategory', 'Seller');
+
+    const importRes = await srv.request('POST', '/api/leads/import-csv', { token, body: csvFd });
+    assert.equal(importRes.status, 201);
+    assert.equal(importRes.json.totalRows, 3);
+    assert.equal(importRes.json.importedCount, 2);
+    assert.equal(importRes.json.propertiesCreated, 1);
+    assert.equal(importRes.json.contactsCreated, 2);
+    assert.equal(importRes.json.skippedCount, 1);
+
+    // Verify imported property has initialized checklists and notifications
+    const propsRes = await srv.request('GET', '/api/properties', { token });
+    const importedProp = propsRes.json.properties.find((p) => p.address === '901 Magnolia Blvd');
+    assert.ok(importedProp);
+    assert.equal(importedProp.estimated_value, 380000);
+    assert.equal(importedProp.mortgage_balance, 415000);
+
+    // 4. Document Upload Portal rejects missing files, and attaches files to matching property by address
+    const noFilesFd = new FormData();
+    noFilesFd.append('fullName', 'Elena Gomez');
+    noFilesFd.append('email', 'elena.csv@example.com');
+    assert.equal((await srv.request('POST', '/api/forms/documents', { body: noFilesFd })).status, 400);
+
+    const docFd = new FormData();
+    docFd.append('fullName', 'Elena Gomez');
+    docFd.append('email', 'elena.csv@example.com');
+    docFd.append('address', '901 Magnolia Blvd');
+    docFd.append('documentCategory', 'Authorization & Hardship');
+    docFd.append('files', new Blob(['Hardship letter content'], { type: 'application/pdf' }), 'hardship-letter.pdf');
+
+    const docUploadRes = await srv.request('POST', '/api/forms/documents', { body: docFd });
+    assert.equal(docUploadRes.status, 201);
+    assert.equal(docUploadRes.json.propertyId, importedProp.id);
+    assert.equal(docUploadRes.json.attachments.length, 1);
+
+    const notifsRes = await srv.request('GET', '/api/notifications', { token });
+    assert.ok(notifsRes.json.notifications.some((n) => n.event_type === 'csv_imported'));
+  } finally {
+    await srv.close();
+  }
+});
+
+test('custom Logo & Favicon upload, PDF low-opacity watermark embedding, and executive Document Report styling', async () => {
+  const srv = setupTestApp();
+  try {
+    // 1. Default SVG logo & favicon serve cleanly before upload
+    const defMeta = await srv.request('GET', '/api/branding');
+    assert.equal(defMeta.status, 200);
+    assert.equal(defMeta.json.hasLogo, false);
+    assert.ok(String(defMeta.headers['cache-control'] || '').includes('no-store'));
+    assert.equal((await srv.request('GET', '/api/branding/logo')).status, 200);
+    assert.equal((await srv.request('GET', '/api/branding/favicon')).status, 200);
+
+    // 2. Admin uploads custom PNG Logo & Favicon
+    const login = await srv.request('POST', '/api/auth/login', {
+      body: { email: 'amtaylor80@gmail.com', password: 'Amtaylor80@', passkey: 'PROACTION2026' }
+    });
+    const token = login.json.token;
+
+    const samplePngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAALElEQVR42mP8z8BQz0BAwMDAwMDIQCRgJEYR0QpwApgRTAqmCV0B0QpQ3gQA8wYICd2x5fUAAAAASUVORK5CYII=',
+      'base64'
+    );
+    const brandFd = new FormData();
+    brandFd.append('brandName', 'ProAction Custom Brand');
+    brandFd.append('brandSub', 'Foreclosure Relief CRM');
+    brandFd.append('logo', new Blob([samplePngBytes], { type: 'image/png' }), 'logo.png');
+    brandFd.append('favicon', new Blob([samplePngBytes], { type: 'image/png' }), 'favicon.png');
+
+    const upBrand = await srv.request('POST', '/api/branding', { token, body: brandFd });
+    assert.equal(upBrand.status, 200);
+    assert.equal(upBrand.json.hasLogo, true);
+    assert.equal(upBrand.json.hasFavicon, true);
+    assert.equal(upBrand.json.brandName, 'ProAction Custom Brand');
+
+    const servedLogo = await srv.request('GET', '/api/branding/logo');
+    assert.equal(servedLogo.status, 200);
+    assert.equal(servedLogo.headers['content-type'], 'image/png');
+    assert.ok(String(servedLogo.headers['cache-control'] || '').includes('no-store'));
+
+    // 3. Submit signed Seller form -> generates PDF with custom PNG logo watermark & aligned Certificate
+    const sellerFd = new FormData();
+    sellerFd.append('fullName', 'Watermark Test Seller');
+    sellerFd.append('email', 'wm.seller@example.com');
+    sellerFd.append('address', '777 Watermark Pkwy');
+    sellerFd.append('city', 'Miami');
+    sellerFd.append('state', 'FL');
+    sellerFd.append('zip', '33101');
+    sellerFd.append('signatureConsentAccepted', 'true');
+    sellerFd.append('signatureDataUrl', `data:image/png;base64,${samplePngBytes.toString('base64')}`);
+
+    const sellerRes = await srv.request('POST', '/api/forms/seller', { body: sellerFd });
+    assert.equal(sellerRes.status, 201);
+    assert.ok(sellerRes.json.signedDocumentId);
+
+    const pdfRes = await srv.request('GET', `/api/documents/${sellerRes.json.signedDocumentId}/download`, { token });
+    assert.equal(pdfRes.status, 200);
+    assert.equal(pdfRes.headers['content-type'], 'application/pdf');
+    assert.ok(pdfRes.text.startsWith('%PDF-'));
+
+    // 4. Verify favicon link in HTML pages and Document Report watermark styling in CSS/UI
+    for (const p of ['/', '/lead-form.html', '/sign.html', '/forms/seller.html']) {
+      const htmlRes = await srv.request('GET', p);
+      assert.ok(htmlRes.text.includes('/api/branding/favicon'), `Favicon missing on ${p}`);
+    }
+    const cssRes = await srv.request('GET', '/styles.css');
+    assert.ok(cssRes.text.includes('.doc-report-watermark'));
+    assert.ok(cssRes.text.includes('opacity: 0.08'));
+
+    // 5. Replace logo with SVG and test removeLogo=true
+    const svgLogo = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>');
+    const replaceFd = new FormData();
+    replaceFd.append('logo', new Blob([svgLogo], { type: 'application/octet-stream' }), 'new-logo.svg');
+    const replaced = await srv.request('POST', '/api/branding', { token, body: replaceFd });
+    assert.equal(replaced.status, 200);
+    assert.equal(replaced.json.hasLogo, true);
+    assert.notEqual(replaced.json.updatedAt, upBrand.json.updatedAt);
+
+    const servedSvg = await srv.request('GET', '/api/branding/logo');
+    assert.equal(servedSvg.status, 200);
+    assert.equal(servedSvg.headers['content-type'], 'image/svg+xml');
+    assert.ok(servedSvg.text.includes('<circle'));
+
+    const remFd = new FormData();
+    remFd.append('removeLogo', 'true');
+    const removed = await srv.request('POST', '/api/branding', { token, body: remFd });
+    assert.equal(removed.status, 200);
+    assert.equal(removed.json.hasLogo, false);
+  } finally {
+    await srv.close();
   }
 });

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Upload Required Documents — ProAction Properties</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/vendor/flaticon/css/regular/rounded.css" />
+  <link rel="stylesheet" href="/vendor/flaticon/css/solid/rounded.css" />
+  <link rel="icon" href="/api/branding/favicon" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="public-intake-body">
+  <div class="intake-shell">
+    <div class="intake-header">
+      <div class="brand" style="border-bottom:none;padding:0;margin:0;">
+        <div class="brand-mark"><i class="fi fi-sr-home"></i></div>
+        <div>
+          <div class="brand-name" style="color:var(--text);">ProAction Properties</div>
+          <div class="brand-sub" style="color:var(--text-muted);">Secure Client Document &amp; Hardship Upload Portal</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a href="/forms/" class="btn btn-secondary btn-sm">All Forms</a>
+        <a href="/forms/seller.html" class="btn btn-secondary btn-sm">Seller Form</a>
+        <a href="/forms/contact.html" class="btn btn-secondary btn-sm">Contact Us</a>
+        <a href="/" class="btn btn-primary btn-sm"><i class="fi fi-rr-user"></i> Team CRM</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="card-title-icon"><i class="fi fi-sr-folder-upload"></i></div>
+          <div>
+            <h1 class="card-title" style="font-size:19px;">Upload Short-Sale &amp; Supporting Documents</h1>
+            <div style="font-size:13px;color:var(--text-muted);margin-top:2px;">Submit hardship letters, mortgage statements, pay stubs, bank statements, tax returns, or proof of funds directly to your file.</div>
+          </div>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="formError" class="hidden" style="background:var(--danger-soft);border:1px solid #f5b7b1;color:var(--danger);padding:13px 16px;border-radius:10px;margin-bottom:16px;font-size:13.5px;"></div>
+        <div id="formSuccess" class="hidden" style="background:var(--success-soft);border:1px solid #bbead0;color:var(--success);padding:16px 18px;border-radius:12px;margin-bottom:16px;">
+          <div style="font-weight:700;font-size:15px;display:flex;align-items:center;gap:8px;">
+            <i class="fi fi-sr-check-circle"></i> Documents Uploaded Securely!
+          </div>
+          <p id="formSuccessMeta" style="margin:6px 0 0;font-size:13.5px;"></p>
+        </div>
+
+        <form id="documentsUploadForm" class="form-grid">
+          <input type="hidden" name="propertyId" />
+          <input type="hidden" name="leadSource" value="Client Document Upload Portal" />
+
+          <div class="form-section-title"><i class="fi fi-sr-user"></i><span>1. Client &amp; Property Identification</span></div>
+          <div class="form-group"><label>Your Full Name *</label><input name="fullName" class="input" placeholder="e.g. Elena Vasquez" required /></div>
+          <div class="form-group">
+            <label>Client Role</label>
+            <select name="contactCategory" class="input-select">
+              <option value="Seller">Homeowner / Seller</option>
+              <option value="Buyer">Buyer</option>
+              <option value="Investor">Investor</option>
+            </select>
+          </div>
+          <div class="form-group"><label>Email Address</label><input name="email" type="email" class="input" placeholder="Must match your CRM email if linking" /></div>
+          <div class="form-group"><label>Phone Number</label><input name="phone" class="input" placeholder="(555) 890-1200" /></div>
+          <div class="form-group full"><label>Property Street Address (to attach directly to property file)</label><input name="address" class="input" placeholder="e.g. 924 Pinecrest Blvd" /></div>
+
+          <div class="form-section-title"><i class="fi fi-sr-document"></i><span>2. Document Packet Upload</span></div>
+          <div class="form-group">
+            <label>Document Category *</label>
+            <select name="documentCategory" class="input-select" required>
+              <option value="Authorization &amp; Hardship">Authorization &amp; Hardship Letter</option>
+              <option value="Short Sale Package">Short Sale Financial Package (Pay Stubs / Bank Statements / Tax Returns)</option>
+              <option value="Lender Approvals">Mortgage Statement / Foreclosure Notice / Lender Letter</option>
+              <option value="Contracts &amp; Agreements">Contracts &amp; Agreements</option>
+              <option value="Photos">Property Walkthrough Photos</option>
+              <option value="Other">Pre-Approval / Proof of Funds / Other</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Document Checklist Included (Optional)</label>
+            <div class="choice-group">
+              <label class="choice-pill"><input type="checkbox" name="includedDocs" value="Hardship Letter" /> Hardship Letter</label>
+              <label class="choice-pill"><input type="checkbox" name="includedDocs" value="Mortgage Statement" /> Mortgage Statement</label>
+              <label class="choice-pill"><input type="checkbox" name="includedDocs" value="Bank Statements" /> Bank Statements</label>
+              <label class="choice-pill"><input type="checkbox" name="includedDocs" value="Pay Stubs / Tax Returns" /> Pay Stubs / Taxes</label>
+              <label class="choice-pill"><input type="checkbox" name="includedDocs" value="POF / Pre-Approval" /> POF / Pre-Approval</label>
+            </div>
+          </div>
+
+          <div class="form-group full">
+            <label>Select Files to Upload * (PDF, PNG, JPG, DOC/DOCX — up to 6 files, 25MB each)</label>
+            <input type="file" name="files" multiple required accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" class="input" style="padding:12px 14px;border-style:dashed;background:#faf9ff;" />
+          </div>
+
+          <div class="form-group full">
+            <label>Notes for Transaction Coordinator</label>
+            <textarea name="notes" class="textarea" rows="3" placeholder="Any notes about these documents, missing pages, or lender deadlines..."></textarea>
+          </div>
+
+          <div class="form-group full" style="margin-top:6px;">
+            <button type="submit" class="btn btn-primary" style="width:100%;padding:14px;font-size:15px;">
+              <i class="fi fi-rr-cloud-upload"></i> Upload Documents Securely
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  <script src="/forms/form-helper.js"></script>
+  <script>window.ProActionPublicForms.bindPublicForm('documentsUploadForm', 'documents');</script>
+</body>
+</html>

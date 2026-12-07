@@ -9,6 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/vendor/flaticon/css/regular/rounded.css" />
   <link rel="stylesheet" href="/vendor/flaticon/css/solid/rounded.css" />
+  <link rel="icon" href="/api/branding/favicon" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="public-intake-body">
@@ -22,10 +23,11 @@
         </div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a href="/forms/" class="btn btn-secondary btn-sm">All Forms</a>
         <a href="/forms/buyer.html" class="btn btn-secondary btn-sm">Buyer Form</a>
         <a href="/forms/seller.html" class="btn btn-secondary btn-sm">Seller Form</a>
         <a href="/forms/investor.html" class="btn btn-secondary btn-sm">Investor Form</a>
-        <a href="/" class="btn btn-secondary btn-sm"><i class="fi fi-rr-user"></i> Team CRM</a>
+        <a href="/" class="btn btn-primary btn-sm"><i class="fi fi-rr-user"></i> Team CRM</a>
       </div>
     </div>
 
@@ -34,26 +36,28 @@
         <div class="card-title-group">
           <div class="card-title-icon"><i class="fi fi-sr-user-add"></i></div>
           <div>
-            <h1 class="card-title" style="font-size:18px;">New Lead Registration Form</h1>
-            <div style="font-size:12.5px;color:var(--text-muted);">Register a new lead or distressed property. Submissions create/link a Contact, initialize all 12 pipeline stage checklists, and preserve complete submission history.</div>
+            <h1 class="card-title" style="font-size:19px;">New Lead Registration Form</h1>
+            <div style="font-size:13px;color:var(--text-muted);margin-top:2px;">Register a new lead or distressed property. Submissions automatically create/link your Contact and initialize the 12-stage pipeline checklists.</div>
           </div>
         </div>
       </div>
       <div class="card-body">
-        <div id="formError" class="hidden" style="background:var(--danger-soft);border:1px solid #f5b7b1;color:var(--danger);padding:12px 14px;border-radius:10px;margin-bottom:14px;font-size:13px;"></div>
-        <div id="formSuccess" class="hidden" style="background:var(--success-soft);border:1px solid #bbead0;color:var(--success);padding:16px;border-radius:12px;margin-bottom:14px;">
+        <div id="formError" class="hidden" style="background:var(--danger-soft);border:1px solid #f5b7b1;color:var(--danger);padding:13px 16px;border-radius:10px;margin-bottom:16px;font-size:13.5px;"></div>
+        <div id="formSuccess" class="hidden" style="background:var(--success-soft);border:1px solid #bbead0;color:var(--success);padding:16px 18px;border-radius:12px;margin-bottom:16px;">
           <div style="font-weight:700;font-size:15px;display:flex;align-items:center;gap:8px;">
             <i class="fi fi-sr-check-circle"></i> Lead Registered Successfully!
           </div>
-          <p id="formSuccessMeta" style="margin:6px 0 0;font-size:13px;"></p>
+          <p id="formSuccessMeta" style="margin:6px 0 0;font-size:13.5px;"></p>
         </div>
 
         <form id="newLeadForm" class="form-grid">
           <input type="hidden" name="propertyId" />
+
+          <div class="form-section-title"><i class="fi fi-sr-user"></i><span>1. Contact &amp; Lead Source Details</span></div>
           <div class="form-group"><label>Contact / Lead Full Name *</label><input name="fullName" class="input" placeholder="e.g. Jordan Rivera" required /></div>
           <div class="form-group">
             <label>Lead Category *</label>
-            <select name="contactCategory" class="select" required>
+            <select name="contactCategory" class="input-select" required>
               <option value="General Lead">General Lead</option>
               <option value="Seller">Seller / Homeowner</option>
               <option value="Buyer">Buyer</option>
@@ -65,7 +69,7 @@
 
           <div class="form-group">
             <label>Lead / Referral Source *</label>
-            <select name="leadSource" class="select" required>
+            <select name="leadSource" class="input-select" required>
               <option value="Website Lead Form">Website Lead Form</option>
               <option value="Wholesaler">Wholesaler</option>
               <option value="Agent Referral">Agent Referral</option>
@@ -81,13 +85,14 @@
             <input name="referrerDetails" class="input" placeholder="Who referred this lead?" />
           </div>
 
+          <div class="form-section-title"><i class="fi fi-sr-home"></i><span>2. Property &amp; Mortgage Overview</span></div>
           <div class="form-group full"><label>Property Street Address *</label><input name="address" class="input" placeholder="e.g. 418 Oakridge Drive" required /></div>
           <div class="form-group"><label>City</label><input name="city" class="input" placeholder="Tampa" /></div>
           <div class="form-group">
-            <label>State / ZIP</label>
-            <div style="display:flex;gap:8px;">
-              <input name="state" class="input" placeholder="FL" style="width:90px;" />
-              <input name="zip" class="input" placeholder="33604" />
+            <label>State &amp; ZIP Code</label>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+              <input name="state" class="input" placeholder="State (e.g. FL)" />
+              <input name="zip" class="input" placeholder="ZIP (e.g. 33604)" />
             </div>
           </div>
 
@@ -98,9 +103,9 @@
 
           <div class="form-group">
             <label>Is Foreclosure Scheduled?</label>
-            <div style="display:flex;gap:14px;padding:8px 0;">
-              <label style="display:flex;align-items:center;gap:6px;font-weight:500;"><input type="radio" name="hasForeclosure" value="No" checked /> No</label>
-              <label style="display:flex;align-items:center;gap:6px;font-weight:500;"><input type="radio" name="hasForeclosure" value="Yes" /> Yes</label>
+            <div class="choice-group">
+              <label class="choice-pill"><input type="radio" name="hasForeclosure" value="No" checked /> No</label>
+              <label class="choice-pill"><input type="radio" name="hasForeclosure" value="Yes" /> Yes</label>
             </div>
           </div>
           <div class="form-group" data-show-when="hasForeclosure=Yes">
@@ -110,13 +115,14 @@
 
           <div class="form-group full">
             <label>Preferred Contact Method(s)</label>
-            <div style="display:flex;gap:16px;flex-wrap:wrap;padding:6px 0;">
-              <label style="display:flex;align-items:center;gap:6px;font-weight:500;"><input type="checkbox" name="preferredContactMethods" value="Phone Call" checked /> Phone Call</label>
-              <label style="display:flex;align-items:center;gap:6px;font-weight:500;"><input type="checkbox" name="preferredContactMethods" value="Text / SMS" /> Text / SMS</label>
-              <label style="display:flex;align-items:center;gap:6px;font-weight:500;"><input type="checkbox" name="preferredContactMethods" value="Email" /> Email</label>
+            <div class="choice-group">
+              <label class="choice-pill"><input type="checkbox" name="preferredContactMethods" value="Phone Call" checked /> Phone Call</label>
+              <label class="choice-pill"><input type="checkbox" name="preferredContactMethods" value="Text / SMS" /> Text / SMS</label>
+              <label class="choice-pill"><input type="checkbox" name="preferredContactMethods" value="Email" /> Email</label>
             </div>
           </div>
 
+          <div class="form-section-title"><i class="fi fi-sr-document"></i><span>3. Notes &amp; Supporting Documents</span></div>
           <div class="form-group full">
             <label>Situation &amp; Property Notes</label>
             <textarea name="foreclosureNotes" class="textarea" placeholder="Property condition, owner situation, timeline, occupancy..."></textarea>
@@ -124,11 +130,11 @@
 
           <div class="form-group full">
             <label>Supporting Files (Optional — Foreclosure Notice, Mortgage Statement, Photos)</label>
-            <input type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" class="input" />
+            <input type="file" name="files" multiple accept=".pdf,.png,.jpg,.jpeg,.doc,.docx" class="input" style="padding:10px 14px;" />
           </div>
 
-          <div class="form-group full">
-            <button type="submit" class="btn btn-primary" style="width:100%;padding:12px;">
+          <div class="form-group full" style="margin-top:6px;">
+            <button type="submit" class="btn btn-primary" style="width:100%;padding:14px;font-size:15px;">
               <i class="fi fi-rr-check"></i> Submit New Lead Registration
             </button>
           </div>

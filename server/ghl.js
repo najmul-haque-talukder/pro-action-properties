@@ -4,29 +4,30 @@ function uid(prefix) {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
-function logGhlSync(db, { direction, eventType, propertyId = null, status, payload = {}, responseText = '' }) {
-  db.prepare(`
-    INSERT INTO ghl_sync_logs (id, direction, event_type, property_id, status, payload_json, response_text, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    uid('ghl'),
-    direction,
-    eventType,
-    propertyId,
-    status,
-    JSON.stringify(payload),
-    String(responseText).slice(0, 2000),
-    new Date().toISOString()
+async function logGhlSync(db, { direction, eventType, propertyId = null, status, payload = {}, responseText = '' }) {
+  await db.run(
+    `INSERT INTO ghl_sync_logs (id, direction, event_type, property_id, status, payload_json, response_text, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      uid('ghl'),
+      direction,
+      eventType,
+      propertyId,
+      status,
+      JSON.stringify(payload),
+      String(responseText).slice(0, 2000),
+      new Date().toISOString()
+    ]
   );
 }
 
 async function syncPropertyStageToGhl(db, property, targetStage) {
-  const cfg = db.prepare('SELECT * FROM ghl_config WHERE id = 1').get();
+  const cfg = await db.get('SELECT * FROM ghl_config WHERE id = 1');
   if (!cfg || !cfg.enabled || !cfg.auto_sync_stages) {
     return { synced: false, reason: 'GHL sync disabled' };
   }
   if (!property.ghl_opportunity_id || !cfg.api_token || !targetStage.ghl_stage_id) {
-    logGhlSync(db, {
+    await logGhlSync(db, {
       direction: 'outbound',
       eventType: 'opportunity.stage_update',
       propertyId: property.id,
@@ -54,7 +55,7 @@ async function syncPropertyStageToGhl(db, property, targetStage) {
       body: JSON.stringify(body)
     });
     const text = await res.text();
-    logGhlSync(db, {
+    await logGhlSync(db, {
       direction: 'outbound',
       eventType: 'opportunity.stage_update',
       propertyId: property.id,
@@ -64,7 +65,7 @@ async function syncPropertyStageToGhl(db, property, targetStage) {
     });
     return { synced: res.ok, status: res.status, response: text };
   } catch (err) {
-    logGhlSync(db, {
+    await logGhlSync(db, {
       direction: 'outbound',
       eventType: 'opportunity.stage_update',
       propertyId: property.id,
@@ -77,7 +78,7 @@ async function syncPropertyStageToGhl(db, property, targetStage) {
 }
 
 async function syncNoteToGhl(db, property, noteTitle, noteBody) {
-  const cfg = db.prepare('SELECT * FROM ghl_config WHERE id = 1').get();
+  const cfg = await db.get('SELECT * FROM ghl_config WHERE id = 1');
   if (!cfg || !cfg.enabled || !cfg.auto_sync_notes) {
     return { synced: false, reason: 'GHL note sync disabled' };
   }
@@ -99,7 +100,7 @@ async function syncNoteToGhl(db, property, noteTitle, noteBody) {
       body: JSON.stringify(payload)
     });
     const text = await res.text();
-    logGhlSync(db, {
+    await logGhlSync(db, {
       direction: 'outbound',
       eventType: 'contact.note_created',
       propertyId: property.id,
@@ -109,7 +110,7 @@ async function syncNoteToGhl(db, property, noteTitle, noteBody) {
     });
     return { synced: res.ok, status: res.status };
   } catch (err) {
-    logGhlSync(db, {
+    await logGhlSync(db, {
       direction: 'outbound',
       eventType: 'contact.note_created',
       propertyId: property.id,

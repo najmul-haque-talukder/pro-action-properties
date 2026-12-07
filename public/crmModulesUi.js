@@ -1,10 +1,15 @@
 export function createCrmModulesUi({
   state,
   api,
+  deleteApi,
   esc,
   fi,
   openModal,
   closeModal,
+  confirmDeleteWithPasskey,
+  showFormConfirmation,
+  openCsvLeadImportModal,
+  openBrandingSettingsModal,
   showToast,
   fmtDateTime,
   navigate,
@@ -57,6 +62,7 @@ export function createCrmModulesUi({
               <option value="newest" ${contactsState.sort === 'newest' ? 'selected' : ''}>Newest Created</option>
               <option value="name_asc" ${contactsState.sort === 'name_asc' ? 'selected' : ''}>Name (A–Z)</option>
             </select>
+            <button id="contactsImportCsvBtn" class="btn btn-secondary btn-sm">${fi('file-import')} Import CSV</button>
             <button id="openNewContactBtn" class="btn btn-primary btn-sm">${fi('plus')} New Contact</button>
           </div>
         </div>
@@ -132,6 +138,7 @@ export function createCrmModulesUi({
       contactsState.sort = e.target.value;
       renderContactsView();
     };
+    document.getElementById('contactsImportCsvBtn').onclick = () => openCsvLeadImportModal();
     document.getElementById('openNewContactBtn').onclick = openNewContactModal;
     el.querySelectorAll('[data-open-contact]').forEach((btn) => {
       btn.onclick = () => openContactDetail(btn.dataset.openContact);
@@ -144,6 +151,7 @@ export function createCrmModulesUi({
       'Create New Contact (with Duplicate Check)',
       `
         <div id="dupWarningBox" class="hidden" style="background:var(--warning-soft);border:1px solid #f5d28b;padding:12px;border-radius:10px;margin-bottom:12px;font-size:13px;"></div>
+        <div id="nvErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
         <div class="form-grid">
           <div class="form-group"><label>Full Name *</label><input id="ncName" class="input" required placeholder="Full Name" /></div>
           <div class="form-group"><label>Category *</label>
@@ -217,8 +225,8 @@ export function createCrmModulesUi({
         }
         if (!res.ok) throw new Error(data.error || 'Failed to save contact');
         closeModal();
-        showToast('Contact created');
         await openContactDetail(data.contact.id);
+        showFormConfirmation('Contact Created', `Contact "${data.contact.full_name}" has been saved and updated in CRM Contacts.`);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -259,7 +267,8 @@ export function createCrmModulesUi({
             <button id="saveContactBtn" class="btn btn-primary btn-sm">${fi('check')} Save Changes</button>
           </div>
           <div class="card-body">
-            <div class="form-grid">
+            <div id="nvErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
+        <div class="form-grid">
               <div class="form-group"><label>Full Name</label><input id="cdName" class="input" value="${esc(c.full_name)}" /></div>
               <div class="form-group"><label>Category</label>
                 <select id="cdCategory" class="input-select">
@@ -342,10 +351,11 @@ export function createCrmModulesUi({
             </div>
           </div>
           <div class="card-body">
+            <div id="contactDocErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
             <form id="contactDocUploadForm" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
               <input id="cdDocFile" type="file" class="input" style="flex:1;min-width:170px;" required />
               <input id="cdDocTitle" class="input" style="width:160px;" placeholder="Title" />
-              <button type="submit" class="btn btn-primary btn-sm">${fi('cloud-upload')} Upload</button>
+              <button type="submit" id="cdDocUploadBtn" class="btn btn-primary btn-sm">${fi('cloud-upload')} Upload</button>
             </form>
             ${data.documents.length === 0 ? '<p style="color:var(--text-muted);margin:0;">No contact documents yet.</p>' : `
               <div class="checklist-list">
@@ -425,11 +435,17 @@ export function createCrmModulesUi({
     });
 
     if (document.getElementById('deleteContactBtn')) {
-      document.getElementById('deleteContactBtn').onclick = async () => {
-        if (!confirm(`Delete contact "${c.full_name}"? Preserved submissions stay in database history.`)) return;
-        await api(`/api/contacts/${c.id}`, { method: 'DELETE' });
-        showToast('Contact deleted');
-        navigate('contacts');
+      document.getElementById('deleteContactBtn').onclick = () => {
+        confirmDeleteWithPasskey({
+          title: 'Delete Contact',
+          itemLabel: c.full_name,
+          message: `Delete contact "${c.full_name}"? Preserved form submissions stay in database history.`,
+          onConfirm: async () => {
+            await deleteApi(`/api/contacts/${c.id}`);
+            showToast('Contact deleted');
+            navigate('contacts');
+          }
+        });
       };
     }
 
@@ -449,8 +465,8 @@ export function createCrmModulesUi({
             notes: document.getElementById('cdNotes').value
           })
         });
-        showToast('Contact updated & audit history recorded');
         openContactDetail(c.id);
+        showFormConfirmation('Contact Profile Updated', `All changes to "${c.full_name}" and its audit history have been updated.`);
       } catch (err) {
         showToast(err.message, true);
       }
@@ -464,20 +480,37 @@ export function createCrmModulesUi({
         method: 'POST',
         body: JSON.stringify({ contactId: c.id, relationshipRole: role })
       });
-      showToast('Contact linked to opportunity');
       openContactDetail(c.id);
+      showFormConfirmation('Opportunity Linked', 'The property opportunity has been linked and updated on this contact.');
     };
 
     document.getElementById('contactDocUploadForm').onsubmit = async (e) => {
       e.preventDefault();
+      const errBox = document.getElementById('contactDocErrBox');
+      const btn = document.getElementById('cdDocUploadBtn');
+      if (errBox) errBox.classList.add('hidden');
       const file = document.getElementById('cdDocFile').files[0];
-      if (!file) return;
+      if (!file) return showToast('Please select a file to upload', true);
+      if (file.size > 25 * 1024 * 1024) {
+        const msg = 'File is too large (max 25MB per file).';
+        if (errBox) { errBox.textContent = msg; errBox.classList.remove('hidden'); }
+        return showToast(msg, true);
+      }
       const fd = new FormData();
       fd.append('file', file);
       fd.append('title', document.getElementById('cdDocTitle').value || file.name);
-      await api(`/api/contacts/${c.id}/documents`, { method: 'POST', body: fd });
-      showToast('Contact document uploaded');
-      openContactDetail(c.id);
+      const origHtml = btn ? btn.innerHTML : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'Uploading...'; }
+      try {
+        await api(`/api/contacts/${c.id}/documents`, { method: 'POST', body: fd });
+        await openContactDetail(c.id);
+        showFormConfirmation('Contact Document Uploaded', 'The file has been saved and updated in this contact’s document library.');
+      } catch (err) {
+        if (errBox) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
+        showToast(err.message, true);
+      } finally {
+        if (btn && document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = origHtml; }
+      }
     };
 
     el.querySelectorAll('[data-nav-prop]').forEach((btn) => {
@@ -524,6 +557,7 @@ export function createCrmModulesUi({
     openModal(
       'Upload New Document Version',
       `
+        <div id="nvErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
         <div class="form-grid">
           <div class="form-group full"><label>New Version File *</label><input id="nvFile" type="file" class="input" required /></div>
           <div class="form-group"><label>Status</label>
@@ -539,20 +573,32 @@ export function createCrmModulesUi({
     );
     document.getElementById('nvCancel').onclick = closeModal;
     document.getElementById('nvUpload').onclick = async () => {
+      const btn = document.getElementById('nvUpload');
+      const errBox = document.getElementById('nvErrBox');
+      if (errBox) errBox.classList.add('hidden');
       const f = document.getElementById('nvFile').files[0];
-      if (!f) return showToast('Please choose a file', true);
+      if (!f) {
+        if (errBox) { errBox.textContent = 'Please choose a file.'; errBox.classList.remove('hidden'); }
+        return showToast('Please choose a file', true);
+      }
       const fd = new FormData();
       fd.append('file', f);
       fd.append('status', document.getElementById('nvStatus').value);
       if (document.getElementById('nvTitle').value.trim()) fd.append('title', document.getElementById('nvTitle').value.trim());
       if (document.getElementById('nvNotes').value.trim()) fd.append('notes', document.getElementById('nvNotes').value.trim());
+      const origHtml = btn.innerHTML;
+      btn.disabled = true;
+      btn.textContent = 'Uploading...';
       try {
         await api(`/api/documents/${encodeURIComponent(docId)}/versions`, { method: 'POST', body: fd });
         closeModal();
-        showToast('New document version saved');
         if (onDone) await onDone();
+        showFormConfirmation('New Document Version Saved', 'The updated file version has been saved while preserving prior versions.');
       } catch (err) {
+        if (errBox) { errBox.textContent = err.message; errBox.classList.remove('hidden'); }
         showToast(err.message, true);
+      } finally {
+        if (document.body.contains(btn)) { btn.disabled = false; btn.innerHTML = origHtml; }
       }
     };
   }
@@ -725,6 +771,7 @@ export function createCrmModulesUi({
     openModal(
       'Prepare & Send Electronic Signature Request',
       `
+        <div id="nvErrBox" class="auth-error hidden" style="margin-bottom:10px;"></div>
         <div class="form-grid">
           <div class="form-group"><label>Agreement Type *</label>
             <select id="srType" class="input-select">
@@ -782,8 +829,8 @@ export function createCrmModulesUi({
         closeModal();
         showToast('Signature request created!');
         openModal(
-          'Signing Link Ready',
-          `<p style="margin-top:0;">Share this secure link with <strong>${esc(res.signatureRequest.signer_name)}</strong> (${esc(res.signatureRequest.signer_email)}):</p>
+          'Signature Request Confirmed & Link Ready',
+          `<p style="margin-top:0;">Everything is saved and updated! Share this secure signing link with <strong>${esc(res.signatureRequest.signer_name)}</strong> (${esc(res.signatureRequest.signer_email)}):</p>
            <input class="input" readonly value="${esc(window.location.origin + res.signingUrl)}" onclick="this.select()" />`,
           `<a href="${esc(res.signingUrl)}" target="_blank" class="btn btn-secondary">Open Signing Portal</a>
            <button class="btn btn-primary" id="doneSigModalBtn">Done</button>`
@@ -811,8 +858,10 @@ export function createCrmModulesUi({
     const forms = [
       { key: 'new-lead', title: 'New Lead Registration Form', path: '/forms/new-lead.html', desc: 'Intake distressed leads & initialize Stage 1 checklists.' },
       { key: 'buyer', title: 'Buyer Information Form', path: '/forms/buyer.html', desc: 'Capture criteria, conditional pre-approval & POF files.' },
-      { key: 'seller', title: 'Seller Information Form', path: '/forms/seller.html', desc: 'Mortgage balance, hardship, conditional foreclosure & uploads.' },
-      { key: 'investor', title: 'Investor Information Form', path: '/forms/investor.html', desc: 'Entity details, buy-box, ROI targets & capital proof.' }
+      { key: 'seller', title: 'Seller Information & Authorization Form', path: '/forms/seller.html', desc: 'Mortgage balance, hardship, foreclosure & mandatory Seller Authorization signature.' },
+      { key: 'investor', title: 'Investor Information Form', path: '/forms/investor.html', desc: 'Entity details, buy-box, ROI targets & capital proof.' },
+      { key: 'contact', title: 'Contact Us & Free Consultation', path: '/forms/contact.html', desc: 'Quick consultation request & direct contact message.' },
+      { key: 'documents', title: 'Client Document Upload Portal', path: '/forms/documents.html', desc: 'Hardship letters, bank statements, pay stubs, taxes & notices.' }
     ];
 
     el.innerHTML = `
@@ -820,19 +869,25 @@ export function createCrmModulesUi({
         <div class="card-header">
           <div class="card-title-group">
             <div class="card-title-icon">${fi('form', true)}</div>
-            <h2 class="card-title">4 Independent Public Data Collection Forms</h2>
+            <h2 class="card-title">6 Independent Public Data Collection Forms &amp; Embed Codes</h2>
           </div>
-          ${state.user?.role === 'Admin' ? `<button id="downloadDbBackupBtn" class="btn btn-primary btn-sm">${fi('download')} Download Database Backup (.db)</button>` : ''}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <a href="/forms/" target="_blank" class="btn btn-secondary btn-sm">${fi('apps')} Open Public Forms Hub</a>
+            ${state.user?.role === 'Admin' ? `<button id="formsBrandingBtn" class="btn btn-secondary btn-sm">${fi('picture')} Logo &amp; Favicon</button>` : ''}
+            ${state.user?.role === 'Admin' ? `<button id="downloadDbBackupBtn" class="btn btn-primary btn-sm">${fi('download')} Download Database Backup</button>` : ''}
+          </div>
         </div>
         <div class="card-body">
-          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;">
             ${forms.map((f) => `
               <div style="border:1px solid var(--border);border-radius:12px;padding:14px;background:#faf9ff;">
                 <strong style="display:block;margin-bottom:4px;">${esc(f.title)}</strong>
                 <div style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">${esc(f.desc)}</div>
-                <div style="display:flex;gap:6px;">
-                  <a href="${esc(f.path)}" target="_blank" class="btn btn-primary btn-sm">${fi('arrow-up-right-from-square')} Open Form</a>
-                  <button class="btn btn-secondary btn-sm" data-copy-form="${esc(window.location.origin + f.path)}">${fi('copy')} Copy URL</button>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <a href="${esc(f.path)}" target="_blank" class="btn btn-primary btn-sm">${fi('arrow-up-right-from-square')} Open</a>
+                  <button class="btn btn-secondary btn-sm" data-preview-form="${esc(f.key)}">${fi('eye')} Preview</button>
+                  <button class="btn btn-secondary btn-sm" data-copy-form="${esc(window.location.origin + f.path)}">${fi('copy')} URL</button>
+                  <button class="btn btn-secondary btn-sm" data-embed-form="${esc(f.key)}">${fi('code-simple')} Embed</button>
                 </div>
               </div>
             `).join('')}
@@ -857,6 +912,67 @@ export function createCrmModulesUi({
         showToast('Public form link copied');
       };
     });
+    el.querySelectorAll('[data-preview-form]').forEach((b) => {
+      b.onclick = () => {
+        const f = forms.find((x) => x.key === b.dataset.previewForm);
+        if (!f) return;
+        openModal(
+          `Live Preview — ${f.title}`,
+          `<iframe src="${esc(f.path)}?embed=1" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:12px;background:#fff;"></iframe>`,
+          `<a href="${esc(f.path)}" target="_blank" class="btn btn-secondary">${fi('arrow-up-right-from-square')} Open in New Tab</a><button class="btn btn-primary" id="closeFormPreviewBtn">Close</button>`,
+          true
+        );
+        document.getElementById('closeFormPreviewBtn').onclick = closeModal;
+      };
+    });
+    el.querySelectorAll('[data-embed-form]').forEach((b) => {
+      b.onclick = () => {
+        const f = forms.find((x) => x.key === b.dataset.embedForm);
+        if (!f) return;
+        const origin = window.location.origin;
+        const widgetCode = `<div data-proaction-form="${f.key}"></div>\n<script src="${origin}/forms/embed.js" async></script>`;
+        const iframeCode = `<iframe src="${origin}${f.path}?embed=1" title="${f.title}" style="width:100%;min-height:820px;border:0;border-radius:12px;" loading="lazy"></iframe>`;
+        const apiUrl = `${origin}/api/forms/${f.key}`;
+        openModal(
+          `Embed Anywhere — ${f.title}`,
+          `
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <strong style="font-size:13px;">1. Universal Auto-Resizing JS Widget (WordPress, GHL Funnels, Webflow, Wix, Shopify)</strong>
+                  <button type="button" class="btn btn-primary btn-sm" data-copy-snippet="embWidgetTxt">${fi('copy')} Copy</button>
+                </div>
+                <textarea id="embWidgetTxt" class="textarea" rows="3" readonly onclick="this.select()">${esc(widgetCode)}</textarea>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <strong style="font-size:13px;">2. Standard Responsive Iframe Snippet</strong>
+                  <button type="button" class="btn btn-secondary btn-sm" data-copy-snippet="embIframeTxt">${fi('copy')} Copy</button>
+                </div>
+                <textarea id="embIframeTxt" class="textarea" rows="3" readonly onclick="this.select()">${esc(iframeCode)}</textarea>
+              </div>
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                  <strong style="font-size:13px;">3. Direct Form Endpoint (POST multipart/form-data with CORS enabled)</strong>
+                  <button type="button" class="btn btn-secondary btn-sm" data-copy-snippet="embApiTxt">${fi('copy')} Copy</button>
+                </div>
+                <input id="embApiTxt" class="input" readonly value="${esc(apiUrl)}" onclick="this.select()" />
+              </div>
+            </div>
+          `,
+          '<button class="btn btn-primary" id="closeEmbedModalBtn">Done</button>',
+          true
+        );
+        document.getElementById('closeEmbedModalBtn').onclick = closeModal;
+        document.getElementById('modalCard').querySelectorAll('[data-copy-snippet]').forEach((btn) => {
+          btn.onclick = () => {
+            const target = document.getElementById(btn.dataset.copySnippet);
+            navigator.clipboard?.writeText(target.value);
+            showToast('Embed code copied to clipboard');
+          };
+        });
+      };
+    });
     el.querySelectorAll('[data-audit-tab]').forEach((b) => {
       b.onclick = () => {
         auditTab = b.dataset.auditTab;
@@ -864,6 +980,9 @@ export function createCrmModulesUi({
       };
     });
 
+    if (document.getElementById('formsBrandingBtn')) {
+      document.getElementById('formsBrandingBtn').onclick = () => openBrandingSettingsModal();
+    }
     if (document.getElementById('downloadDbBackupBtn')) {
       document.getElementById('downloadDbBackupBtn').onclick = () => {
         window.open('/api/admin/backup', '_blank');
@@ -924,27 +1043,72 @@ export function createCrmModulesUi({
   }
 
   /* ---------------- PERSISTENT NOTIFICATIONS CENTER ---------------- */
+  let notifFilter = 'all';
+
+  function refreshBellBadgeCount(unreadNotifs) {
+    const dot = document.getElementById('topAlertDot');
+    if (!dot) return;
+    const s = state.latestDashboard?.summary || {};
+    const total = (s.totalOverdueTasks || 0) + (s.overdueRemindersCount || 0) + (s.dueSoonRemindersCount || 0) + (s.criticalForeclosuresCount || 0) + Number(unreadNotifs || 0);
+    if (total > 0) {
+      dot.textContent = String(total);
+      dot.classList.remove('hidden');
+    } else {
+      dot.classList.add('hidden');
+    }
+  }
+
   async function openNotificationsAndAlertsModal(urgentReminders, criticalForeclosures, overdueTasks) {
-    const notifData = await api('/api/notifications?limit=25');
-    const items = notifData.notifications || [];
+    const notifData = await api('/api/notifications?limit=40');
+    const allItems = notifData.notifications || [];
+    refreshBellBadgeCount(notifData.unreadCount);
+
+    const filteredItems = allItems.filter((n) => {
+      if (notifFilter === 'unread') return !n.is_read;
+      if (notifFilter === 'leads') return ['new_lead', 'form_submitted', 'contact_created', 'opportunity_created'].includes(n.event_type);
+      if (notifFilter === 'tasks') return ['task_assigned', 'task_overdue', 'task_due_soon', 'foreclosure_deadline', 'lead_assigned'].includes(n.event_type);
+      if (notifFilter === 'sign') return ['document_signed', 'signature_requested'].includes(n.event_type);
+      return true;
+    });
+
+    const desktopSupported = typeof window !== 'undefined' && 'Notification' in window;
+    const desktopGranted = desktopSupported && window.Notification.permission === 'granted';
 
     openModal(
       `Notification & Deadline Center (${notifData.unreadCount} unread)`,
       `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
-          <button class="btn btn-secondary btn-sm" id="checkDeadlinesNowBtn">${fi('clock')} Scan Deadlines Now</button>
-          <button class="btn btn-secondary btn-sm" id="markAllNotifsReadBtn">${fi('check')} Mark All Read</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${[
+              ['all', 'All'],
+              ['unread', `Unread (${notifData.unreadCount})`],
+              ['leads', 'Leads & Forms'],
+              ['tasks', 'Tasks & Deadlines'],
+              ['sign', 'E-Signatures']
+            ].map(([k, lbl]) => `
+              <button type="button" class="btn btn-sm ${notifFilter === k ? 'btn-primary' : 'btn-secondary'}" data-notif-filter="${k}">${lbl}</button>
+            `).join('')}
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${desktopSupported && !desktopGranted ? `<button type="button" class="btn btn-secondary btn-sm" id="enableDesktopNotifsBtn">${fi('bell')} Desktop Alerts</button>` : ''}
+            <button type="button" class="btn btn-secondary btn-sm" id="checkDeadlinesNowBtn">${fi('clock')} Scan Deadlines</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="markAllNotifsReadBtn">${fi('check')} Mark All Read</button>
+          </div>
         </div>
         <div style="display:flex;flex-direction:column;gap:14px;max-height:60vh;overflow-y:auto;">
           <div>
-            <h4 style="margin:0 0 8px;">${fi('bell')} System &amp; Assignment Notifications (${items.length})</h4>
-            ${items.length === 0 ? '<p style="color:var(--text-muted);margin:0;">No notifications yet.</p>' : `
+            <h4 style="margin:0 0 8px;">${fi('bell')} System &amp; Assignment Notifications (${filteredItems.length})</h4>
+            ${filteredItems.length === 0 ? '<p style="color:var(--text-muted);margin:0;">No notifications in this filter.</p>' : `
               <div class="checklist-list">
-                ${items.map((n) => `
+                ${filteredItems.map((n) => `
                   <div class="checklist-row" style="${n.is_read ? '' : 'border-left:3px solid var(--primary);background:#faf9ff;'}">
                     <div>
                       <strong>${esc(n.title)}</strong> ${n.is_read ? '' : '<span class="badge badge-info">New</span>'}
                       <div style="font-size:12px;color:var(--text-muted);">${esc(n.message)} · ${esc(fmtDateTime(n.created_at))}</div>
+                    </div>
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      ${!n.is_read ? `<button type="button" class="btn btn-secondary btn-sm" data-read-notif="${esc(n.id)}">Mark Read</button>` : ''}
+                      ${n.entity_type && n.entity_id ? `<button type="button" class="btn btn-primary btn-sm" data-open-notif="${esc(n.id)}" data-ent-type="${esc(n.entity_type)}" data-ent-id="${esc(n.entity_id)}">Open</button>` : ''}
                     </div>
                   </div>
                 `).join('')}
@@ -954,32 +1118,50 @@ export function createCrmModulesUi({
 
           <div>
             <h4 style="margin:0 0 8px;">${fi('alarm-exclamation')} Foreclosure &amp; Reminder Alerts (${criticalForeclosures.length + urgentReminders.length + overdueTasks.length})</h4>
-            <div class="checklist-list">
-              ${criticalForeclosures.map((f) => `
-                <div class="checklist-row">
-                  <div><strong>${esc(f.address)}</strong> · Foreclosure ${esc(f.foreclosure_date)}</div>
-                  <button class="btn btn-secondary btn-sm" data-alert-prop="${esc(f.id)}">Open</button>
-                </div>
-              `).join('')}
-              ${urgentReminders.map((r) => `
-                <div class="checklist-row">
-                  <div><strong>${esc(r.title)}</strong> <span style="font-size:12px;color:var(--text-muted);">(${esc(r.property_address)})</span></div>
-                  <button class="btn btn-secondary btn-sm" data-alert-prop="${esc(r.property_id)}" data-alert-tab="reminders">Open</button>
-                </div>
-              `).join('')}
-              ${overdueTasks.slice(0, 6).map((t) => `
-                <div class="checklist-row">
-                  <div><strong>${esc(t.title)}</strong> <span style="font-size:12px;color:var(--text-muted);">(${esc(t.property_address)} · ${t.daysOverdue}d overdue)</span></div>
-                  <button class="btn btn-secondary btn-sm" data-alert-prop="${esc(t.property_id)}" data-alert-stage="${t.stage_id}">Inspect</button>
-                </div>
-              `).join('')}
-            </div>
+            ${(criticalForeclosures.length + urgentReminders.length + overdueTasks.length) === 0 ? '<p style="color:var(--text-muted);margin:0;">No urgent deadlines right now.</p>' : `
+              <div class="checklist-list">
+                ${criticalForeclosures.map((f) => `
+                  <div class="checklist-row">
+                    <div><strong>${esc(f.address)}</strong> · Foreclosure ${esc(f.foreclosure_date)}</div>
+                    <button class="btn btn-secondary btn-sm" data-alert-prop="${esc(f.id)}">Open</button>
+                  </div>
+                `).join('')}
+                ${urgentReminders.map((r) => `
+                  <div class="checklist-row">
+                    <div><strong>${esc(r.title)}</strong> <span style="font-size:12px;color:var(--text-muted);">(${esc(r.property_address)})</span></div>
+                    <button class="btn btn-secondary btn-sm" data-alert-prop="${esc(r.property_id)}" data-alert-tab="reminders">Open</button>
+                  </div>
+                `).join('')}
+                ${overdueTasks.slice(0, 6).map((t) => `
+                  <div class="checklist-row">
+                    <div><strong>${esc(t.title)}</strong> <span style="font-size:12px;color:var(--text-muted);">(${esc(t.property_address)} · ${t.daysOverdue}d overdue)</span></div>
+                    <button class="btn btn-secondary btn-sm" data-alert-prop="${esc(t.property_id)}" data-alert-stage="${t.stage_id}">Inspect</button>
+                  </div>
+                `).join('')}
+              </div>
+            `}
           </div>
         </div>
       `,
       `<button class="btn btn-secondary" id="closeAlertsBtn">Close</button><button class="btn btn-primary" id="viewAllRemindersBtn">Open Reminders Queue</button>`,
       true
     );
+
+    const modalCard = document.getElementById('modalCard');
+    modalCard.querySelectorAll('[data-notif-filter]').forEach((b) => {
+      b.onclick = () => {
+        notifFilter = b.dataset.notifFilter;
+        openNotificationsAndAlertsModal(urgentReminders, criticalForeclosures, overdueTasks);
+      };
+    });
+
+    if (document.getElementById('enableDesktopNotifsBtn')) {
+      document.getElementById('enableDesktopNotifsBtn').onclick = async () => {
+        const perm = await window.Notification.requestPermission();
+        showToast(perm === 'granted' ? 'Desktop notifications enabled!' : 'Desktop notifications dismissed');
+        openNotificationsAndAlertsModal(urgentReminders, criticalForeclosures, overdueTasks);
+      };
+    }
 
     document.getElementById('closeAlertsBtn').onclick = closeModal;
     document.getElementById('viewAllRemindersBtn').onclick = () => {
@@ -996,7 +1178,26 @@ export function createCrmModulesUi({
       showToast('All notifications marked read');
       openNotificationsAndAlertsModal(urgentReminders, criticalForeclosures, overdueTasks);
     };
-    document.getElementById('modalCard').querySelectorAll('[data-alert-prop]').forEach((btn) => {
+    modalCard.querySelectorAll('[data-read-notif]').forEach((btn) => {
+      btn.onclick = async () => {
+        await api(`/api/notifications/${encodeURIComponent(btn.dataset.readNotif)}/read`, { method: 'POST' });
+        openNotificationsAndAlertsModal(urgentReminders, criticalForeclosures, overdueTasks);
+      };
+    });
+    modalCard.querySelectorAll('[data-open-notif]').forEach((btn) => {
+      btn.onclick = async () => {
+        await api(`/api/notifications/${encodeURIComponent(btn.dataset.openNotif)}/read`, { method: 'POST' }).catch(() => {});
+        closeModal();
+        const et = btn.dataset.entType;
+        const eid = btn.dataset.entId;
+        if (et === 'property') {
+          navigate('property', { propertyId: eid });
+        } else if (et === 'contact') {
+          await openContactDetail(eid);
+        }
+      };
+    });
+    modalCard.querySelectorAll('[data-alert-prop]').forEach((btn) => {
       btn.onclick = () => {
         closeModal();
         state.selectedPropertyTab = btn.dataset.alertTab || 'checklists';
@@ -1088,8 +1289,8 @@ export function createCrmModulesUi({
         method: 'POST',
         body: JSON.stringify({ contactId, relationshipRole })
       });
-      showToast('Contact linked to opportunity');
       await renderPropertyDetail(p.id);
+      showFormConfirmation('Contact Linked to Property', 'The contact relationship has been saved and updated on this deal.');
     };
     wrapper.querySelectorAll('[data-prop-open-contact]').forEach((b) => {
       b.onclick = () => openContactDetail(b.dataset.propOpenContact);
@@ -1102,8 +1303,278 @@ export function createCrmModulesUi({
     });
   }
 
+  function formatFileSize(bytes) {
+    const b = Number(bytes || 0);
+    if (!b) return '0 KB';
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+    return `${Math.max(1, Math.round(b / 1024))} KB`;
+  }
+
+  function computeDocumentReadiness(data) {
+    const docs = data.documents || [];
+    const sigs = data.signatureRequests || [];
+    const coreCategories = [
+      'Authorization & Hardship',
+      'Contracts & Agreements',
+      'Short Sale Package',
+      'Lender Approvals',
+      'Photos',
+      'Title & Settlement',
+      'Repair Estimates',
+      'Inspection Reports'
+    ];
+    const countsByCat = {};
+    coreCategories.forEach((cat) => { countsByCat[cat] = 0; });
+    docs.forEach((d) => {
+      const c = d.category || 'Other';
+      countsByCat[c] = (countsByCat[c] || 0) + 1;
+    });
+    const coveredCount = coreCategories.filter((cat) => countsByCat[cat] > 0).length;
+    const readinessPct = Math.round((coveredCount / coreCategories.length) * 100);
+    const signedDocs = docs.filter((d) => String(d.status || '').toLowerCase() === 'signed').length;
+    const approvedDocs = docs.filter((d) => String(d.status || '').toLowerCase() === 'approved').length;
+    const pendingDocs = docs.filter((d) => String(d.status || '').toLowerCase() === 'pending review').length;
+    const signedSigs = sigs.filter((s) => s.status === 'signed').length;
+    return { docs, sigs, coreCategories, countsByCat, coveredCount, readinessPct, signedDocs, approvedDocs, pendingDocs, signedSigs };
+  }
+
+  function openDocumentReportModal(data) {
+    const p = data.property;
+    const report = computeDocumentReadiness(data);
+    const fmtMoney = (v) => (v != null && v !== '' ? `$${Number(v).toLocaleString()}` : 'N/A');
+    const brandName = state.branding?.brandName || 'ProAction Properties';
+    const logoUrl = state.branding?.logoUrl || '/api/branding/logo';
+
+    openModal(
+      `Executive Document & Package Report — ${p.address}`,
+      `
+        <div id="docReportPrintableArea" class="doc-report-shell">
+          <img src="${esc(logoUrl)}" alt="" class="doc-report-watermark" />
+          <div class="doc-report-banner">
+            <div class="doc-report-banner-left">
+              <img src="${esc(logoUrl)}" alt="${esc(brandName)}" class="doc-report-logo-badge" />
+              <div>
+                <div style="font-size:11px;font-weight:700;letter-spacing:0.6px;color:#fcd34d;text-transform:uppercase;">${esc(brandName)} · Transaction Document Report</div>
+                <h2 style="margin:5px 0 4px;font-size:21px;color:#ffffff;">${esc(p.address)}</h2>
+                <div style="font-size:12.5px;color:#cbd5e1;">
+                  ${esc(p.city || '')}${p.state ? ', ' + esc(p.state) : ''} ${esc(p.zip || '')} · Seller: <strong>${esc(p.seller_name || 'N/A')}</strong> · Lender: <strong>${esc(p.lender_name || 'N/A')}</strong>
+                </div>
+                <div style="font-size:12px;color:#94a3b8;margin-top:4px;">
+                  Est. Value: ${fmtMoney(p.estimated_value)} · Payoff: ${fmtMoney(p.mortgage_balance)} · Auction Date: ${esc(p.foreclosure_date || 'Not Scheduled')}
+                </div>
+              </div>
+            </div>
+            <div class="doc-report-banner-meta">
+              <span class="badge badge-purple" style="font-size:12px;">Stage ${p.current_stage_id}: ${esc(p.stage_name || '')}</span>
+              <div style="font-size:11.5px;color:#cbd5e1;">Generated ${esc(fmtDateTime(new Date().toISOString()))}</div>
+            </div>
+          </div>
+
+          <div class="doc-kpi-grid">
+            <div class="doc-kpi-card">
+              <div class="kpi-val">${report.docs.length}</div>
+              <div class="kpi-lbl">Total Archived Files</div>
+            </div>
+            <div class="doc-kpi-card" style="border-top-color:var(--success);">
+              <div class="kpi-val" style="color:var(--success);">${report.signedDocs + report.signedSigs}</div>
+              <div class="kpi-lbl">Signed Docs &amp; E-Signs</div>
+            </div>
+            <div class="doc-kpi-card" style="border-top-color:#2d7cf6;">
+              <div class="kpi-val" style="color:var(--primary);">${report.approvedDocs}</div>
+              <div class="kpi-lbl">Approved Files</div>
+            </div>
+            <div class="doc-kpi-card" style="border-top-color:${report.readinessPct >= 75 ? 'var(--success)' : '#d97706'};">
+              <div class="kpi-val" style="color:${report.readinessPct >= 75 ? 'var(--success)' : '#d97706'};">${report.readinessPct}%</div>
+              <div class="kpi-lbl">Package Readiness (${report.coveredCount}/${report.coreCategories.length})</div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-body">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;font-weight:700;">
+                <span>Short-Sale &amp; Transaction Package Category Coverage</span>
+                <span>${report.coveredCount} of ${report.coreCategories.length} categories covered (${report.readinessPct}%)</span>
+              </div>
+              <div class="doc-readiness-track">
+                <div class="doc-readiness-fill" style="width:${report.readinessPct}%;"></div>
+              </div>
+              <div class="doc-cat-grid">
+                ${report.coreCategories.map((cat) => {
+                  const cnt = report.countsByCat[cat] || 0;
+                  return `
+                    <div class="doc-cat-pill ${cnt > 0 ? 'ready' : 'missing'}">
+                      <span>${esc(cat)}</span>
+                      <span>${cnt > 0 ? `${cnt} file` : 'Missing'}</span>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="margin-bottom:14px;">
+            <div class="card-header">
+              <div class="card-title-group">
+                <div class="card-title-icon">${fi('folder-open', true)}</div>
+                <h3 class="card-title">Complete Document Inventory (${report.docs.length})</h3>
+              </div>
+            </div>
+            <div class="card-body">
+              ${report.docs.length === 0 ? '<p style="margin:0;color:var(--text-muted);">No documents uploaded to this property yet.</p>' : `
+                <div class="table-wrap">
+                  <table class="doc-report-table">
+                    <thead>
+                      <tr>
+                        <th>Document Title</th>
+                        <th class="col-center">Ver.</th>
+                        <th>Category</th>
+                        <th class="col-center">Status</th>
+                        <th class="col-center">Stage</th>
+                        <th class="col-right">Size</th>
+                        <th>Uploaded By &amp; Date</th>
+                        <th class="col-right">File</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${report.docs.map((d) => `
+                        <tr>
+                          <td><strong>${esc(d.title)}</strong><br><span style="font-size:11.5px;color:var(--text-muted);">${esc(d.original_filename)}</span></td>
+                          <td class="col-center"><span class="badge badge-neutral">v${d.version_number || 1}</span></td>
+                          <td>${esc(d.category)}</td>
+                          <td class="col-center">${statusBadge(d.status || 'Approved')}</td>
+                          <td class="col-center">Stage ${d.stage_id || '—'}</td>
+                          <td class="col-right">${formatFileSize(d.size_bytes)}</td>
+                          <td>${esc(d.uploaded_by_name || 'System')}<br><span style="font-size:11.5px;color:var(--text-muted);">${esc(fmtDateTime(d.created_at))}</span></td>
+                          <td class="col-right">${d.canAccess ? `<a href="${esc(d.downloadUrl)}" target="_blank" class="btn btn-secondary btn-sm">${fi('download')}</a>` : `<span class="badge badge-danger">Restricted</span>`}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `}
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div class="card-title-group">
+                <div class="card-title-icon">${fi('shield-check', true)}</div>
+                <h3 class="card-title">Electronic Signature &amp; Audit Verification (${report.sigs.length})</h3>
+              </div>
+            </div>
+            <div class="card-body">
+              ${report.sigs.length === 0 ? '<p style="margin:0;color:var(--text-muted);">No E-Signature agreements recorded for this deal yet.</p>' : `
+                <div class="table-wrap">
+                  <table class="doc-report-table">
+                    <thead>
+                      <tr>
+                        <th>Agreement Title</th>
+                        <th>Signer</th>
+                        <th class="col-center">Status</th>
+                        <th>Timestamp</th>
+                        <th class="col-right">Verification Hash / Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${report.sigs.map((sr) => `
+                        <tr>
+                          <td><strong>${esc(sr.title)}</strong><br><span style="font-size:11.5px;color:var(--text-muted);">${esc(sr.agreement_type)}</span></td>
+                          <td>${esc(sr.signer_name)}<br><span style="font-size:11.5px;color:var(--text-muted);">${esc(sr.signer_email)}</span></td>
+                          <td class="col-center">${statusBadge(sr.status)}</td>
+                          <td>${esc(fmtDateTime(sr.signed_at || sr.created_at))}</td>
+                          <td class="col-right">
+                            ${sr.signed_sha256 ? `<code style="font-size:10.5px;">${esc(sr.signed_sha256.slice(0, 18))}…</code> ` : ''}
+                            ${sr.signed_document_id ? `<a href="/api/documents/${esc(sr.signed_document_id)}/download" target="_blank" class="btn btn-primary btn-sm">Certificate PDF</a>` : ''}
+                          </td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `}
+            </div>
+          </div>
+        </div>
+      `,
+      `<button type="button" class="btn btn-secondary" id="docRepCsvBtn">${fi('file-export')} Export CSV Log</button>
+       <button type="button" class="btn btn-primary" id="docRepPrintBtn">${fi('print')} Print / Save as PDF</button>
+       <button type="button" class="btn btn-secondary" id="docRepCloseBtn">Close</button>`,
+      true
+    );
+
+    document.getElementById('docRepCloseBtn').onclick = closeModal;
+    document.getElementById('docRepPrintBtn').onclick = () => {
+      document.body.classList.add('printing-doc-report');
+      window.print();
+      setTimeout(() => document.body.classList.remove('printing-doc-report'), 400);
+    };
+    document.getElementById('docRepCsvBtn').onclick = () => {
+      const escCsv = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const header = ['Document Title', 'Filename', 'Version', 'Category', 'Status', 'Stage', 'Uploaded By', 'Size Bytes', 'Created At'].join(',');
+      const rows = report.docs.map((d) => [
+        escCsv(d.title),
+        escCsv(d.original_filename),
+        `v${d.version_number || 1}`,
+        escCsv(d.category),
+        escCsv(d.status || 'Approved'),
+        d.stage_id || '',
+        escCsv(d.uploaded_by_name),
+        d.size_bytes || 0,
+        escCsv(d.created_at)
+      ].join(','));
+      const blob = new Blob([[header, ...rows].join('\n')], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `document-report-${p.id}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    };
+  }
+
   function enhancePropertyDocumentsContainer(container, data) {
     const p = data.property;
+    const report = computeDocumentReadiness(data);
+
+    const headerBtn = document.getElementById('propHeaderDocReportBtn');
+    if (headerBtn) headerBtn.onclick = () => openDocumentReportModal(data);
+
+    const summaryCard = document.createElement('div');
+    summaryCard.className = 'card';
+    summaryCard.style.marginTop = '16px';
+    summaryCard.innerHTML = `
+      <div class="doc-report-banner" style="border-radius:16px 16px 0 0;">
+        <div>
+          <div style="font-size:11px;font-weight:700;letter-spacing:0.5px;color:#fcd34d;text-transform:uppercase;">Short-Sale Package &amp; Document Readiness</div>
+          <h3 style="margin:4px 0 2px;font-size:17px;color:#ffffff;">${report.readinessPct}% Package Coverage (${report.coveredCount} of ${report.coreCategories.length} Key Categories)</h3>
+          <div style="font-size:12.5px;color:#cbd5e1;">${report.docs.length} Total Files · ${report.signedDocs + report.signedSigs} Signed · ${report.approvedDocs} Approved · ${report.pendingDocs} Pending Review</div>
+        </div>
+        <button type="button" id="openFullDocReportBtn" class="btn btn-primary btn-sm" style="background:linear-gradient(135deg,#f59e0b,#d97706);border:0;">
+          ${fi('chart-pie-alt')} View Full Document Report &amp; Print
+        </button>
+      </div>
+      <div class="card-body">
+        <div class="doc-readiness-track">
+          <div class="doc-readiness-fill" style="width:${report.readinessPct}%;"></div>
+        </div>
+        <div class="doc-cat-grid">
+          ${report.coreCategories.map((cat) => {
+            const cnt = report.countsByCat[cat] || 0;
+            return `
+              <div class="doc-cat-pill ${cnt > 0 ? 'ready' : 'missing'}">
+                <span>${esc(cat)}</span>
+                <span>${cnt > 0 ? `${cnt} file` : 'Needed'}</span>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+    container.appendChild(summaryCard);
+    document.getElementById('openFullDocReportBtn').onclick = () => openDocumentReportModal(data);
+
     const panel = document.createElement('div');
     panel.className = 'card';
     panel.style.marginTop = '16px';

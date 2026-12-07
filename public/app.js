@@ -22,10 +22,15 @@ const state = {
 const crmUi = createCrmModulesUi({
   state,
   api,
+  deleteApi,
   esc,
   fi,
   openModal,
   closeModal,
+  confirmDeleteWithPasskey,
+  showFormConfirmation,
+  openCsvLeadImportModal,
+  openBrandingSettingsModal,
   showToast,
   fmtDateTime,
   navigate,
@@ -95,17 +100,23 @@ function showAuthScreen(needsBootstrap = false) {
 
   const notice = document.getElementById('authNotice');
   const roleGroup = document.getElementById('regRoleGroup');
+  const regPasskeyGroup = document.getElementById('regPasskeyGroup');
+  const regPasskeyInput = document.getElementById('regPasskey');
   const regLabel = document.getElementById('regSubmitLabel');
 
   if (needsBootstrap) {
     notice.textContent = 'First-time setup: Create your Admin account to initialize ProAction Properties CRM.';
     notice.classList.remove('hidden');
     roleGroup.classList.add('hidden');
+    regPasskeyGroup?.classList.add('hidden');
+    if (regPasskeyInput) regPasskeyInput.required = false;
     regLabel.textContent = 'Create Admin Account';
     switchAuthTab('register');
   } else {
     notice.classList.add('hidden');
     roleGroup.classList.remove('hidden');
+    regPasskeyGroup?.classList.remove('hidden');
+    if (regPasskeyInput) regPasskeyInput.required = true;
     regLabel.textContent = 'Create Account';
     switchAuthTab('login');
   }
@@ -140,8 +151,39 @@ function openForgotPanel() {
   }
 }
 
+const AUTH_TOKEN_KEY = 'proaction_auth_token';
+
+function getAuthToken() {
+  try {
+    return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setAuthToken(token, rememberMe = true) {
+  try {
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    sessionStorage.removeItem(AUTH_TOKEN_KEY);
+    if (token) {
+      if (rememberMe) localStorage.setItem(AUTH_TOKEN_KEY, token);
+      else sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    }
+  } catch {
+    // Ignore storage quota / private mode restriction
+  }
+}
+
+function clearAuthToken() {
+  setAuthToken('');
+}
+
 async function api(path, options = {}) {
   const headers = new Headers(options.headers || {});
+  const token = getAuthToken();
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -149,13 +191,18 @@ async function api(path, options = {}) {
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : await res.text();
   if (res.status === 401 && !path.startsWith('/api/auth/')) {
+    clearAuthToken();
     state.user = null;
-    const status = await fetch('/api/auth/status').then((r) => r.json()).catch(() => ({ needsBootstrap: false }));
+    const status = await fetch('/api/auth/status', { credentials: 'same-origin' }).then((r) => r.json()).catch(() => ({ needsBootstrap: false }));
     showAuthScreen(status.needsBootstrap);
     throw new Error(data?.error || 'Session expired. Please sign in.');
   }
   if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status})`);
+    if (res.status === 413) {
+      throw new Error('Uploaded file is too large for the server limit. Try a smaller file (under 4.5MB on serverless or 25MB locally).');
+    }
+    const textMsg = typeof data === 'string' && data.trim() && !data.trim().startsWith('<') ? data.trim() : '';
+    throw new Error(data?.error || textMsg || `Request failed (${res.status})`);
   }
   return data;
 }
@@ -193,6 +240,176 @@ function openModal(title, bodyHtml, footerHtml = '', wide = false) {
   `;
   document.getElementById('modalBackdrop').classList.remove('hidden');
   document.getElementById('modalCloseBtn').onclick = closeModal;
+}
+
+function closeDeleteConfirmModal() {
+  const bd = document.getElementById('deleteConfirmBackdrop');
+  const card = document.getElementById('deleteConfirmCard');
+  if (bd) bd.classList.add('hidden');
+  if (card) card.innerHTML = '';
+}
+
+function showFormConfirmation(title = 'Submission Confirmed', detail = 'All changes have been saved and updated in the CRM.') {
+  const bd = document.getElementById('deleteConfirmBackdrop');
+  const card = document.getElementById('deleteConfirmCard');
+  if (!bd || !card) {
+    showToast(`${title} — Everything updated.`);
+    return;
+  }
+  card.innerHTML = `
+    <div class="modal-header" style="background:var(--success-soft);border-bottom-color:#bbead0;">
+      <h3 style="margin:0;font-size:15.5px;color:var(--success);display:flex;align-items:center;gap:8px;">
+        ${fi('check-circle', true)} <span>Thank You — Everything Has Been Updated!</span>
+      </h3>
+      <button type="button" class="btn btn-secondary btn-sm" id="formConfirmCloseBtn">${fi('cross-small')}</button>
+    </div>
+    <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:flex-start;gap:12px;background:#f3fcf7;border:1px solid #bbead0;border-radius:12px;padding:14px;">
+        <div style="width:38px;height:38px;border-radius:50%;background:var(--success);color:#fff;display:grid;place-items:center;font-size:18px;flex-shrink:0;">
+          ${fi('check', true)}
+        </div>
+        <div>
+          <div style="font-weight:800;font-size:15px;color:var(--text);">${esc(title)}</div>
+          <div style="font-size:13px;color:var(--text-muted);margin-top:4px;line-height:1.5;">${esc(detail)}</div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-primary" id="formConfirmOkBtn" style="min-width:110px;">
+        ${fi('check')} Done
+      </button>
+    </div>
+  `;
+  bd.classList.remove('hidden');
+  const closeFn = () => {
+    closeDeleteConfirmModal();
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (ev) => {
+    if (ev.key === 'Escape' || ev.key === 'Enter') {
+      ev.preventDefault();
+      closeFn();
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  card.querySelector('#formConfirmCloseBtn').onclick = closeFn;
+  card.querySelector('#formConfirmOkBtn').onclick = closeFn;
+  setTimeout(() => card.querySelector('#formConfirmOkBtn')?.focus(), 20);
+}
+
+function deleteApi(path, extraHeaders = {}) {
+  return api(path, {
+    method: 'DELETE',
+    headers: {
+      ...extraHeaders
+    }
+  });
+}
+
+function confirmDeleteWithPasskey({
+  title = 'Confirm Deletion',
+  itemLabel = 'this item',
+  message = 'This action permanently removes the selected item and cannot be undone.',
+  doubleConfirm = false,
+  onConfirm
+}) {
+  const bd = document.getElementById('deleteConfirmBackdrop');
+  const card = document.getElementById('deleteConfirmCard');
+  if (!bd || !card) return;
+
+  let step = doubleConfirm ? 1 : 2;
+
+  function renderStep() {
+    const isStageStep1 = doubleConfirm && step === 1;
+    const headerTitle = doubleConfirm
+      ? (step === 1 ? `${title} — Confirmation 1 of 2` : `${title} — Final Confirmation (2 of 2)`)
+      : title;
+
+    card.innerHTML = `
+      <div class="modal-header" style="background:var(--danger-soft);border-bottom-color:#f5b7b1;">
+        <h3 style="margin:0;font-size:15.5px;color:var(--danger);display:flex;align-items:center;gap:8px;">
+          ${fi('shield-exclamation')} <span>${esc(headerTitle)}</span>
+        </h3>
+        <button type="button" class="btn btn-secondary btn-sm" id="delModalCloseBtn">${fi('cross-small')}</button>
+      </div>
+      <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <div id="delConfirmErr" class="auth-error hidden"></div>
+        <div style="background:#fff5f5;border:1px solid #f5b7b1;border-radius:10px;padding:12px 14px;font-size:13px;line-height:1.5;">
+          <div style="font-weight:700;color:var(--danger);margin-bottom:4px;">${esc(itemLabel)}</div>
+          <div style="color:var(--text);">${esc(message)}</div>
+        </div>
+        ${isStageStep1 ? `
+          <label style="display:flex;align-items:flex-start;gap:10px;font-size:13px;font-weight:600;cursor:pointer;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:#faf9ff;">
+            <input type="checkbox" id="delCheckStep1" style="margin-top:2px;width:16px;height:16px;" />
+            <span>Confirmation 1 of 2: Yes, I intend to delete stage "${esc(itemLabel)}".</span>
+          </label>
+        ` : `
+          <label style="display:flex;align-items:flex-start;gap:10px;font-size:13px;font-weight:600;cursor:pointer;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:#faf9ff;">
+            <input type="checkbox" id="delCheckFinal" style="margin-top:2px;width:16px;height:16px;" />
+            <span>${doubleConfirm ? `Final Confirmation 2 of 2: Permanently delete stage "${esc(itemLabel)}"?` : `I confirm I want to permanently delete "${esc(itemLabel)}".`}</span>
+          </label>
+        `}
+      </div>
+      <div class="modal-footer">
+        ${doubleConfirm && step === 2 ? `<button type="button" class="btn btn-secondary" id="delBackBtn" style="margin-right:auto;">Back</button>` : ''}
+        <button type="button" class="btn btn-secondary" id="delCancelBtn">Cancel</button>
+        ${isStageStep1
+          ? `<button type="button" class="btn btn-danger" id="delNextStepBtn">Continue to Confirmation 2 ${fi('arrow-right')}</button>`
+          : `<button type="button" class="btn btn-danger" id="delFinalSubmitBtn">${fi('trash')} ${doubleConfirm ? 'Confirm Stage Delete' : 'Confirm Delete'}</button>`
+        }
+      </div>
+    `;
+
+    bd.classList.remove('hidden');
+    card.querySelector('#delModalCloseBtn').onclick = closeDeleteConfirmModal;
+    card.querySelector('#delCancelBtn').onclick = closeDeleteConfirmModal;
+
+    const showErr = (txt) => {
+      const box = card.querySelector('#delConfirmErr');
+      if (box) {
+        box.textContent = txt;
+        box.classList.remove('hidden');
+      }
+    };
+
+    if (isStageStep1) {
+      card.querySelector('#delNextStepBtn').onclick = () => {
+        if (!card.querySelector('#delCheckStep1').checked) {
+          showErr('Please complete Confirmation 1 before proceeding.');
+          return;
+        }
+        step = 2;
+        renderStep();
+      };
+    } else {
+      if (card.querySelector('#delBackBtn')) {
+        card.querySelector('#delBackBtn').onclick = () => {
+          step = 1;
+          renderStep();
+        };
+      }
+      const submitBtn = card.querySelector('#delFinalSubmitBtn');
+      submitBtn.onclick = async () => {
+        if (!card.querySelector('#delCheckFinal').checked) {
+          showErr(doubleConfirm ? 'Please check Final Confirmation (2 of 2).' : 'Please check the confirmation box first.');
+          return;
+        }
+        submitBtn.disabled = true;
+        const origHtml = submitBtn.innerHTML;
+        submitBtn.textContent = 'Deleting...';
+        try {
+          await onConfirm({ confirmStep: doubleConfirm ? 2 : 1 });
+          closeDeleteConfirmModal();
+        } catch (err) {
+          showErr(err.message || 'Deletion failed.');
+          submitBtn.disabled = false;
+          submitBtn.innerHTML = origHtml;
+        }
+      };
+    }
+  }
+
+  renderStep();
 }
 
 async function loadMeta() {
@@ -519,8 +736,9 @@ async function renderPipeline() {
           <button type="button" id="modeListBtn" class="${state.pipelineMode === 'list' ? 'active' : ''}">${fi('list-check')} List</button>
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:10px;">
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
         <span style="font-size:13px;font-weight:600;color:var(--text-muted);">${filteredProps.length} Properties · ${visibleStages.length} Stages</span>
+        <button type="button" class="btn btn-secondary btn-sm" id="importCsvLeadsBtn">${fi('file-import')} Import CSV</button>
         <a href="/api/export/pipeline.csv" class="btn btn-secondary btn-sm">${fi('file-export')} Export CSV</a>
       </div>
     </div>
@@ -622,6 +840,7 @@ async function renderPipeline() {
   document.getElementById('newPipelineBtn').onclick = () => openNewPipelineModal();
   document.getElementById('editPipelineBtn').onclick = () => openEditPipelineModal(activePipeline);
   document.getElementById('newStageBtn').onclick = () => openNewStageModal(activePipeline);
+  document.getElementById('importCsvLeadsBtn').onclick = () => openCsvLeadImportModal();
   if (document.getElementById('addStageEndCard')) {
     document.getElementById('addStageEndCard').onclick = () => openNewStageModal(activePipeline);
   }
@@ -812,8 +1031,8 @@ function openNewPipelineModal() {
       });
       closeModal();
       await loadMeta();
-      showToast(`Pipeline "${res.pipeline.name}" created with ${res.pipeline.stages.length} stages`);
       await navigate('pipeline', { pipelineId: res.pipeline.id });
+      showFormConfirmation('New Pipeline Created', `Pipeline "${res.pipeline.name}" was saved with ${res.pipeline.stages.length} stage(s) and checklist templates updated.`);
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
@@ -852,23 +1071,26 @@ function openEditPipelineModal(pipeline) {
       });
       closeModal();
       await loadMeta();
-      showToast('Pipeline updated');
       await navigate('pipeline', { pipelineId: pipeline.id });
+      showFormConfirmation('Pipeline Updated', `Changes to "${pipeline.name}" have been saved and updated.`);
     } catch (err) {
       showToast(err.message, true);
     }
   };
   if (document.getElementById('epDelete')) {
-    document.getElementById('epDelete').onclick = async () => {
-      try {
-        await api(`/api/pipelines/${pipeline.id}`, { method: 'DELETE' });
-        closeModal();
-        await loadMeta();
-        showToast('Pipeline deleted');
-        await navigate('pipeline', { pipelineId: 'pip-short-sale' });
-      } catch (err) {
-        showToast(err.message, true);
-      }
+    document.getElementById('epDelete').onclick = () => {
+      confirmDeleteWithPasskey({
+        title: 'Delete Pipeline',
+        itemLabel: pipeline.name,
+        message: 'All stages inside this custom pipeline will be permanently deleted.',
+        onConfirm: async () => {
+          await deleteApi(`/api/pipelines/${pipeline.id}`);
+          closeModal();
+          await loadMeta();
+          showToast('Pipeline deleted');
+          await navigate('pipeline', { pipelineId: 'pip-short-sale' });
+        }
+      });
     };
   }
 }
@@ -967,8 +1189,8 @@ function openNewStageModal(pipeline) {
       });
       closeModal();
       await loadMeta();
-      showToast(`Added stage "${res.stage.name}"`);
       await navigate('pipeline', { pipelineId: pipeline.id, highlightStageId: res.stage.id });
+      showFormConfirmation('New Stage Added', `Stage "${res.stage.name}" and its standard checklist items have been updated in this pipeline.`);
     } catch (err) {
       errEl.textContent = err.message;
       errEl.classList.remove('hidden');
@@ -1008,22 +1230,25 @@ function openEditStageModal(stage, pipeline) {
       });
       closeModal();
       await loadMeta();
-      showToast('Stage updated');
       await navigate('pipeline', { pipelineId: pipeline.id });
+      showFormConfirmation('Stage Updated', `Stage settings for "${stage.name}" have been updated.`);
     } catch (err) {
       showToast(err.message, true);
     }
   };
-  document.getElementById('esDelete').onclick = async () => {
-    try {
-      await api(`/api/stages/${stage.id}`, { method: 'DELETE' });
-      closeModal();
-      await loadMeta();
-      showToast('Stage removed');
-      await navigate('pipeline', { pipelineId: pipeline.id });
-    } catch (err) {
-      showToast(err.message, true);
-    }
+  document.getElementById('esDelete').onclick = () => {
+    confirmDeleteWithPasskey({
+      title: 'Delete Stage',
+      itemLabel: `Stage ${stage.id}: ${stage.name}`,
+      message: 'Deleting a stage removes its template checklist configuration permanently.',
+      onConfirm: async () => {
+        await deleteApi(`/api/stages/${stage.id}`);
+        closeModal();
+        await loadMeta();
+        showToast('Stage removed');
+        await navigate('pipeline', { pipelineId: pipeline.id });
+      }
+    });
   };
 }
 
@@ -1076,11 +1301,17 @@ async function renderPropertyDetail(propertyId) {
   document.getElementById('backToPipelineBtn').onclick = () => navigate('pipeline');
   document.getElementById('printPropertyBtn').onclick = () => window.print();
   if (document.getElementById('deletePropertyBtn')) {
-    document.getElementById('deletePropertyBtn').onclick = async () => {
-      if (!confirm(`Delete property "${p.address}" and all its checklists, documents, and history?`)) return;
-      await api(`/api/properties/${p.id}`, { method: 'DELETE' });
-      showToast('Property deleted');
-      await navigate('pipeline');
+    document.getElementById('deletePropertyBtn').onclick = () => {
+      confirmDeleteWithPasskey({
+        title: 'Delete Property & Deal File',
+        itemLabel: p.address,
+        message: 'This permanently deletes this property, all stage checklists, documents, reminders, and activity logs.',
+        onConfirm: async () => {
+          await deleteApi(`/api/properties/${p.id}`);
+          showToast('Property deleted');
+          await navigate('pipeline');
+        }
+      });
     };
   }
 
@@ -1269,14 +1500,18 @@ function renderPropertyChecklistsTab(container, data) {
   });
 
   container.querySelectorAll('[data-delete-item]').forEach((btn) => {
-    btn.onclick = async () => {
-      try {
-        await api(`/api/properties/${p.id}/checklists/${btn.dataset.deleteItem}`, { method: 'DELETE' });
-        showToast('Checklist item removed');
-        await renderPropertyDetail(p.id);
-      } catch (err) {
-        showToast(err.message, true);
-      }
+    btn.onclick = () => {
+      const item = activeStage.items.find((i) => i.id === btn.dataset.deleteItem);
+      confirmDeleteWithPasskey({
+        title: 'Delete Checklist Task',
+        itemLabel: item?.title || 'Checklist Item',
+        message: 'Remove this task from the property stage checklist?',
+        onConfirm: async () => {
+          await deleteApi(`/api/properties/${p.id}/checklists/${btn.dataset.deleteItem}`);
+          showToast('Checklist item removed');
+          await renderPropertyDetail(p.id);
+        }
+      });
     };
   });
 
@@ -1324,8 +1559,8 @@ function renderPropertyChecklistsTab(container, data) {
             })
           });
           closeModal();
-          showToast('Checklist task updated');
           await renderPropertyDetail(p.id);
+          showFormConfirmation('Checklist Task Updated', 'Your checklist task changes have been saved and updated.');
         } catch (err) {
           showToast(err.message, true);
         }
@@ -1345,8 +1580,8 @@ function renderPropertyChecklistsTab(container, data) {
           dueDate: document.getElementById('customItemDue').value || null
         })
       });
-      showToast('Custom checklist item added');
       await renderPropertyDetail(p.id);
+      showFormConfirmation('Custom Checklist Task Added', 'The new checklist item has been added and updated for this property.');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1437,8 +1672,8 @@ function renderPropertyDetailsTab(container, data) {
           foreclosureNotes: document.getElementById('pfForeclosureNotes').value
         })
       });
-      showToast('Property details saved');
       await renderPropertyDetail(p.id);
+      showFormConfirmation('Property & Lender Info Saved', `All property, seller, lender, and foreclosure details for "${p.address}" have been updated.`);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1460,6 +1695,7 @@ function renderPropertyDocumentsTab(container, data) {
           </div>
         </div>
         <div class="card-body">
+          <div id="docUploadErrBox" class="auth-error hidden" style="margin-bottom:12px;"></div>
           <form id="docUploadForm" class="form-grid">
             <div class="form-group full">
               <label>Select File (Contract, Photo, Repair Estimate, Inspection, Lender Approval, etc.)</label>
@@ -1492,7 +1728,7 @@ function renderPropertyDocumentsTab(container, data) {
               <input id="docNotesInput" class="input" placeholder="Optional description..." />
             </div>
             <div class="form-group full">
-              <button type="submit" class="btn btn-primary">${fi('cloud-upload')} Upload to Property File</button>
+              <button type="submit" id="docUploadBtn" class="btn btn-primary">${fi('cloud-upload')} Upload to Property File</button>
             </div>
           </form>
         </div>
@@ -1504,14 +1740,17 @@ function renderPropertyDocumentsTab(container, data) {
             <div class="card-title-icon">${fi('folder', true)}</div>
             <h3 class="card-title">Property Documents &amp; Photos</h3>
           </div>
-          <span class="badge badge-neutral">${data.documents.length} files</span>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="badge badge-neutral">${data.documents.length} files</span>
+            <button type="button" id="propHeaderDocReportBtn" class="btn btn-primary btn-sm">${fi('chart-pie-alt')} Document Report</button>
+          </div>
         </div>
         <div class="card-body">
           ${data.documents.length === 0 ? '<p style="color:var(--text-muted);margin:0;">No documents uploaded yet for this property.</p>' : `
             <div class="checklist-list">
               ${data.documents.map((doc) => `
-                <div class="checklist-row">
-                  <div>
+                <div class="checklist-row doc-file-row">
+                  <div class="doc-file-info">
                     <div class="checklist-title">${fi('document')} ${esc(doc.title)}</div>
                     <div style="font-size:12px;color:var(--text-muted);margin-top:4px;display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
                       <span class="badge badge-neutral">${esc(doc.category)}</span>
@@ -1519,7 +1758,7 @@ function renderPropertyDocumentsTab(container, data) {
                       <span>Stage ${doc.stage_id || '-'} · ${esc(doc.uploaded_by_name)}</span>
                     </div>
                   </div>
-                  <div style="display:flex;gap:6px;align-items:center;">
+                  <div class="doc-file-actions">
                     ${doc.canAccess
                       ? `<button class="btn btn-secondary btn-sm" data-preview-doc="${esc(doc.id)}">${fi('eye')} Preview</button>
                          <a class="btn btn-secondary btn-sm" href="${esc(doc.downloadUrl)}" target="_blank">${fi('download')}</a>
@@ -1538,8 +1777,27 @@ function renderPropertyDocumentsTab(container, data) {
 
   document.getElementById('docUploadForm').onsubmit = async (e) => {
     e.preventDefault();
+    const errBox = document.getElementById('docUploadErrBox');
+    const btn = document.getElementById('docUploadBtn');
+    if (errBox) errBox.classList.add('hidden');
+
     const file = document.getElementById('docFileInput').files[0];
-    if (!file) return;
+    if (!file) {
+      if (errBox) {
+        errBox.textContent = 'Please choose a file before uploading.';
+        errBox.classList.remove('hidden');
+      }
+      return showToast('Please choose a file before uploading.', true);
+    }
+    if (file.size > 25 * 1024 * 1024) {
+      const msg = 'File is too large (max 25MB per file).';
+      if (errBox) {
+        errBox.textContent = msg;
+        errBox.classList.remove('hidden');
+      }
+      return showToast(msg, true);
+    }
+
     const fd = new FormData();
     fd.append('file', file);
     fd.append('title', document.getElementById('docTitleInput').value || file.name);
@@ -1548,12 +1806,26 @@ function renderPropertyDocumentsTab(container, data) {
     fd.append('accessLevel', document.getElementById('docAccessSelect').value);
     fd.append('notes', document.getElementById('docNotesInput').value);
 
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Uploading...';
+    }
     try {
       await api(`/api/properties/${p.id}/documents`, { method: 'POST', body: fd });
-      showToast('Document uploaded to property file');
       await renderPropertyDetail(p.id);
+      showFormConfirmation('Document Uploaded', 'Your file has been saved and updated in the property Documents & Photos archive.');
     } catch (err) {
+      if (errBox) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
       showToast(err.message, true);
+    } finally {
+      if (btn && document.body.contains(btn)) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
     }
   };
 
@@ -1612,8 +1884,8 @@ function renderPropertyDocumentsTab(container, data) {
             })
           });
           closeModal();
-          showToast('Document updated');
           await renderPropertyDetail(p.id);
+          showFormConfirmation('Document Details Updated', 'Document title, category, status, and access restrictions have been updated.');
         } catch (err) {
           showToast(err.message, true);
         }
@@ -1622,14 +1894,18 @@ function renderPropertyDocumentsTab(container, data) {
   });
 
   container.querySelectorAll('[data-del-doc]').forEach((btn) => {
-    btn.onclick = async () => {
-      try {
-        await api(`/api/documents/${btn.dataset.delDoc}`, { method: 'DELETE' });
-        showToast('Document deleted');
-        await renderPropertyDetail(p.id);
-      } catch (err) {
-        showToast(err.message, true);
-      }
+    btn.onclick = () => {
+      const doc = data.documents.find((d) => d.id === btn.dataset.delDoc);
+      confirmDeleteWithPasskey({
+        title: 'Delete Document / File',
+        itemLabel: doc?.title || doc?.original_filename || 'Document',
+        message: 'This permanently deletes the file record and stored document bytes.',
+        onConfirm: async () => {
+          await deleteApi(`/api/documents/${btn.dataset.delDoc}`);
+          showToast('Document deleted');
+          await renderPropertyDetail(p.id);
+        }
+      });
     };
   });
   crmUi.enhancePropertyDocumentsContainer(container, data);
@@ -1716,8 +1992,8 @@ function renderPropertyHistoryTab(container, data) {
           body: document.getElementById('actBody').value
         })
       });
-      showToast('Added to property history');
       await renderPropertyDetail(p.id);
+      showFormConfirmation('Note & Activity Logged', 'Your update has been recorded in the property timeline history.');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1862,8 +2138,8 @@ function renderPropertyRemindersTab(container, data) {
           notes: document.getElementById('remNotes').value
         })
       });
-      showToast('Follow-up reminder scheduled');
       await renderPropertyDetail(p.id);
+      showFormConfirmation('Follow-Up Reminder Scheduled', 'Your reminder and alert schedule have been saved and updated.');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1885,10 +2161,18 @@ function renderPropertyRemindersTab(container, data) {
   });
 
   container.querySelectorAll('[data-del-rem]').forEach((btn) => {
-    btn.onclick = async () => {
-      await api(`/api/reminders/${btn.dataset.delRem}`, { method: 'DELETE' });
-      showToast('Reminder deleted');
-      await renderPropertyDetail(p.id);
+    btn.onclick = () => {
+      const rem = data.reminders.find((r) => r.id === btn.dataset.delRem);
+      confirmDeleteWithPasskey({
+        title: 'Delete Follow-Up Reminder',
+        itemLabel: rem?.title || 'Follow-Up Reminder',
+        message: 'Permanently delete this scheduled reminder?',
+        onConfirm: async () => {
+          await deleteApi(`/api/reminders/${btn.dataset.delRem}`);
+          showToast('Reminder deleted');
+          await renderPropertyDetail(p.id);
+        }
+      });
     };
   });
 }
@@ -1940,9 +2224,9 @@ function openPostponementModal(property) {
         })
       });
       closeModal();
-      showToast('Verified postponement recorded and foreclosure date updated');
       if (state.view === 'property') await renderPropertyDetail(property.id);
       else await renderDashboard();
+      showFormConfirmation('Foreclosure Postponement Recorded', 'Verified postponement saved and the foreclosure auction date has been updated.');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2060,8 +2344,8 @@ async function renderTemplates() {
           applyToExistingDeals: document.getElementById('tplApplyExisting').checked
         })
       });
-      showToast(`Added template item${res.updatedDealsCount ? ` and pushed to ${res.updatedDealsCount} existing deal(s)` : ' (new deals only)'}`);
       await renderTemplates();
+      showFormConfirmation('Template Checklist Updated', `Added template item${res.updatedDealsCount ? ` and pushed to ${res.updatedDealsCount} existing deal(s)` : ' (for new deals)'}.`);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2077,14 +2361,18 @@ async function renderTemplates() {
   };
 
   el.querySelectorAll('[data-del-tpl]').forEach((btn) => {
-    btn.onclick = async () => {
-      try {
-        await api(`/api/templates/items/${btn.dataset.delTpl}?applyToExistingDeals=false`, { method: 'DELETE' });
-        showToast('Removed from standard template (existing deals untouched)');
-        await renderTemplates();
-      } catch (err) {
-        showToast(err.message, true);
-      }
+    btn.onclick = () => {
+      const item = activeStage.items.find((i) => i.id === btn.dataset.delTpl);
+      confirmDeleteWithPasskey({
+        title: 'Delete Standard Template Item',
+        itemLabel: item?.title || 'Template Item',
+        message: 'Remove from standard template (existing deals will remain untouched).',
+        onConfirm: async () => {
+          await deleteApi(`/api/templates/items/${btn.dataset.delTpl}?applyToExistingDeals=false`);
+          showToast('Removed from standard template (existing deals untouched)');
+          await renderTemplates();
+        }
+      });
     };
   });
 
@@ -2129,8 +2417,8 @@ async function renderTemplates() {
             })
           });
           closeModal();
-          showToast('Template updated');
           await renderTemplates();
+          showFormConfirmation('Template Item Updated', 'Standard stage checklist template settings have been updated.');
         } catch (err) {
           showToast(err.message, true);
         }
@@ -2141,9 +2429,14 @@ async function renderTemplates() {
 
 /* ---------------- TEAM ACCOUNTABILITY, USER MANAGEMENT & REMINDERS ---------------- */
 async function renderAccountability() {
-  const [data, usersRes] = await Promise.all([api('/api/dashboard'), api('/api/users')]);
-  updateTopAlertBell(data);
   const isAdmin = state.user?.role === 'Admin';
+  const [data, usersRes, invitesRes, auditRes] = await Promise.all([
+    api('/api/dashboard'),
+    api('/api/users'),
+    isAdmin ? api('/api/auth/invitations') : Promise.resolve({ invitations: [] }),
+    isAdmin ? api('/api/auth/audit-logs') : Promise.resolve({ logs: [] })
+  ]);
+  updateTopAlertBell(data);
   const el = document.getElementById('viewContent');
 
   el.innerHTML = `
@@ -2153,8 +2446,9 @@ async function renderAccountability() {
           <div class="card-title-icon">${fi('users', true)}</div>
           <h2 class="card-title">Team Accountability Matrix</h2>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <span class="badge badge-purple">${data.teamAccountability.length} team members</span>
+          ${isAdmin ? `<button class="btn btn-secondary btn-sm" id="inviteTeamMemberBtn">${fi('envelope')} Send Invite Link</button>` : ''}
           ${isAdmin ? `<button class="btn btn-primary btn-sm" id="addTeamMemberBtn">${fi('user-add')} Add Team Member</button>` : ''}
         </div>
       </div>
@@ -2240,6 +2534,91 @@ async function renderAccountability() {
   if (document.getElementById('addTeamMemberBtn')) {
     document.getElementById('addTeamMemberBtn').onclick = () => openAddUserModal();
   }
+  if (document.getElementById('inviteTeamMemberBtn')) {
+    document.getElementById('inviteTeamMemberBtn').onclick = () => openInviteTeamModal();
+  }
+
+  if (isAdmin && (invitesRes.invitations.length > 0 || auditRes.logs.length > 0)) {
+    const secPanel = document.createElement('div');
+    secPanel.className = 'grid-2';
+    secPanel.style.marginTop = '18px';
+    secPanel.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <div class="card-title-icon">${fi('envelope', true)}</div>
+            <h3 class="card-title">Team Invitations (${invitesRes.invitations.length})</h3>
+          </div>
+        </div>
+        <div class="card-body">
+          ${invitesRes.invitations.length === 0 ? '<p style="color:var(--text-muted);margin:0;">No invitations sent yet.</p>' : `
+            <div class="checklist-list">
+              ${invitesRes.invitations.map((inv) => {
+                const statusLabel = inv.accepted_at ? '<span class="badge badge-success">Accepted</span>' : (new Date(inv.expires_at).getTime() <= Date.now() ? '<span class="badge badge-danger">Expired</span>' : '<span class="badge badge-warning">Pending</span>');
+                const url = `${window.location.origin}/?invite=${encodeURIComponent(inv.invite_token)}`;
+                return `
+                  <div class="checklist-row">
+                    <div>
+                      <strong>${esc(inv.email)}</strong> ${statusLabel}
+                      <div style="font-size:12px;color:var(--text-muted);">${esc(inv.role)} · Invited by ${esc(inv.invited_by_name)}</div>
+                    </div>
+                    <div style="display:flex;gap:6px;">
+                      ${!inv.accepted_at ? `<button class="btn btn-secondary btn-sm" data-copy-inv="${esc(url)}">${fi('copy')} Link</button><button class="btn btn-danger btn-sm" data-del-inv="${esc(inv.id)}">${fi('trash')}</button>` : ''}
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title-group">
+            <div class="card-title-icon">${fi('shield-check', true)}</div>
+            <h3 class="card-title">Recent Login &amp; Security Log</h3>
+          </div>
+        </div>
+        <div class="card-body" style="max-height:360px;overflow-y:auto;">
+          ${auditRes.logs.length === 0 ? '<p style="color:var(--text-muted);margin:0;">No authentication events logged yet.</p>' : `
+            <div class="timeline">
+              ${auditRes.logs.slice(0, 25).map((a) => `
+                <div class="timeline-item">
+                  <div style="display:flex;justify-content:space-between;gap:8px;">
+                    <strong>${esc(a.email || a.user_id || 'System')}</strong>
+                    <span class="badge ${a.event_type.includes('fail') || a.event_type.includes('lock') ? 'badge-danger' : 'badge-info'}">${esc(a.event_type)}</span>
+                  </div>
+                  <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">${esc(a.details || '')} · ${esc(fmtDateTime(a.created_at))}</div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      </div>
+    `;
+    el.appendChild(secPanel);
+    secPanel.querySelectorAll('[data-copy-inv]').forEach((b) => {
+      b.onclick = () => {
+        navigator.clipboard?.writeText(b.dataset.copyInv);
+        showToast('Invite link copied to clipboard');
+      };
+    });
+    secPanel.querySelectorAll('[data-del-inv]').forEach((b) => {
+      b.onclick = () => {
+        confirmDeleteWithPasskey({
+          title: 'Revoke & Delete Team Invitation',
+          itemLabel: 'Team Invitation',
+          message: 'Revoke and permanently remove this pending invite link?',
+          onConfirm: async () => {
+            await deleteApi(`/api/auth/invitations/${b.dataset.delInv}`);
+            showToast('Invitation revoked');
+            renderAccountability();
+          }
+        });
+      };
+    });
+  }
 
   el.querySelectorAll('[data-edit-user]').forEach((btn) => {
     btn.onclick = () => {
@@ -2314,8 +2693,8 @@ function openAddUserModal() {
       });
       closeModal();
       await loadMeta();
-      showToast('Team member account created');
       await renderAccountability();
+      showFormConfirmation('Team Member Account Created', 'The new team member has been added and updated in Team & Reminders.');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -2347,6 +2726,14 @@ function openEditUserModal(usr) {
             Account Active (uncheck to revoke login access)
           </label>
         </div>
+        ${usr.locked_until && new Date(usr.locked_until).getTime() > Date.now() ? `
+          <div class="form-group full">
+            <label style="display:flex;align-items:center;gap:8px;color:var(--danger);cursor:pointer;">
+              <input type="checkbox" id="euUnlock" checked />
+              Account currently locked due to failed logins — check to unlock immediately
+            </label>
+          </div>
+        ` : ''}
       </div>
     `,
     `<button class="btn btn-secondary" id="euCancel">Cancel</button><button class="btn btn-primary" id="euSave">Save Changes</button>`
@@ -2362,40 +2749,169 @@ function openEditUserModal(usr) {
           title: document.getElementById('euTitle').value,
           phone: document.getElementById('euPhone').value,
           newPassword: document.getElementById('euNewPw').value || undefined,
-          isActive: document.getElementById('euActive').checked
+          isActive: document.getElementById('euActive').checked,
+          unlock: Boolean(document.getElementById('euUnlock')?.checked)
         })
       });
       closeModal();
       await loadMeta();
-      showToast('Team member updated');
       await renderAccountability();
+      showFormConfirmation('Team Member Updated', 'Team member role, details, and account security status have been updated.');
     } catch (err) {
       showToast(err.message, true);
     }
   };
 }
 
-function openChangePasswordModal() {
+function openInviteTeamModal() {
   openModal(
-    'Change Your Password',
+    'Invite Team Member via Secure Link',
     `
       <div class="form-grid">
-        <div class="form-group full"><label>Current Password</label>
-          <div class="password-wrap">
-            <input id="cpCurrent" type="password" class="input" required />
-            <button type="button" class="pw-toggle-btn" data-toggle-pw="cpCurrent" aria-label="Show password">${fi('eye')}</button>
-          </div>
+        <div class="form-group"><label>Email Address *</label><input id="invEmail" type="email" class="input" required placeholder="teammate@proactionproperties.com" /></div>
+        <div class="form-group"><label>Team Role *</label>
+          <select id="invRole" class="input-select">
+            ${state.meta.teamRoles.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}
+          </select>
         </div>
-        <div class="form-group full"><label>New Password (min 6 chars)</label>
-          <div class="password-wrap">
-            <input id="cpNew" type="password" class="input" required />
-            <button type="button" class="pw-toggle-btn" data-toggle-pw="cpNew" aria-label="Show password">${fi('eye')}</button>
-          </div>
-        </div>
+        <div class="form-group"><label>Full Name (Optional)</label><input id="invName" class="input" placeholder="Pre-fill name" /></div>
+        <div class="form-group"><label>Job Title (Optional)</label><input id="invTitle" class="input" placeholder="e.g. Acquisitions Lead" /></div>
       </div>
     `,
-    `<button class="btn btn-secondary" id="cpCancel">Cancel</button><button class="btn btn-primary" id="cpSave">Update Password</button>`
+    `<button class="btn btn-secondary" id="invCancel">Cancel</button><button class="btn btn-primary" id="invSend">${fi('paper-plane')} Create &amp; Send Invite</button>`
   );
+  document.getElementById('invCancel').onclick = closeModal;
+  document.getElementById('invSend').onclick = async () => {
+    try {
+      const res = await api('/api/auth/invitations', {
+        method: 'POST',
+        body: JSON.stringify({
+          email: document.getElementById('invEmail').value.trim(),
+          role: document.getElementById('invRole').value,
+          name: document.getElementById('invName').value.trim(),
+          title: document.getElementById('invTitle').value.trim()
+        })
+      });
+      closeModal();
+      showToast('Team invitation created!');
+      openModal(
+        'Team Invitation Link Ready',
+        `<p style="margin-top:0;">Share this invite link with <strong>${esc(res.invitation.email)}</strong> (${esc(res.invitation.role)}):</p>
+         <input class="input" readonly value="${esc(window.location.origin + res.invitePath)}" onclick="this.select()" />`,
+        `<button class="btn btn-primary" id="invDoneBtn">Done</button>`
+      );
+      document.getElementById('invDoneBtn').onclick = () => {
+        closeModal();
+        renderAccountability();
+      };
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+}
+
+async function openChangePasswordModal() {
+  const [sessRes, auditRes] = await Promise.all([
+    api('/api/auth/sessions').catch(() => ({ sessions: [] })),
+    api('/api/auth/audit-logs').catch(() => ({ logs: [] }))
+  ]);
+
+  openModal(
+    'Account Security, Password & Active Sessions',
+    `
+      <div style="display:flex;flex-direction:column;gap:16px;">
+        <div class="form-grid">
+          <div class="form-group"><label>Current Password</label>
+            <div class="password-wrap">
+              <input id="cpCurrent" type="password" class="input" required />
+              <button type="button" class="pw-toggle-btn" data-toggle-pw="cpCurrent" aria-label="Show password">${fi('eye')}</button>
+            </div>
+          </div>
+          <div class="form-group"><label>New Password (min 6 chars)</label>
+            <div class="password-wrap">
+              <input id="cpNew" type="password" class="input" required />
+              <button type="button" class="pw-toggle-btn" data-toggle-pw="cpNew" aria-label="Show password">${fi('eye')}</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+            <strong style="font-size:13px;">Active Sessions (${sessRes.sessions.length})</strong>
+            <button type="button" class="btn btn-secondary btn-sm" id="logoutOtherDevicesBtn">Sign Out Other Devices</button>
+          </div>
+          <div class="checklist-list" style="max-height:180px;overflow-y:auto;">
+            ${sessRes.sessions.map((s) => `
+              <div class="checklist-row">
+                <div>
+                  <strong>${s.isCurrent ? 'Current Session' : 'Signed-In Device'}</strong> ${s.isCurrent ? '<span class="badge badge-success">This Device</span>' : ''}
+                  <div style="font-size:11.5px;color:var(--text-muted);">${esc((s.userAgent || 'Browser').slice(0, 65))} · IP: ${esc(s.ipAddress || '-')} · Active ${esc(fmtDateTime(s.lastActiveAt))}</div>
+                </div>
+                ${!s.isCurrent ? `<button type="button" class="btn btn-danger btn-sm" data-revoke-sess="${esc(s.sessionKey)}">Revoke</button>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        ${state.user?.role === 'Admin' ? `
+          <div style="border-top:1px solid var(--border);padding-top:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+              <div>
+                <strong style="font-size:13px;">Website Logo, Favicon &amp; Document Watermark (Admin)</strong>
+                <div style="font-size:11.5px;color:var(--text-muted);">Uploaded PNG/JPG logo automatically appears as a low-opacity watermark on documents and reports.</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="openBrandingSettingsBtn">${fi('picture')} Manage Logo &amp; Favicon</button>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--border);padding-top:14px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <strong style="font-size:13px;">Team Login Access Passkey (Admin)</strong>
+              <span class="badge ${state.meta?.loginPasskeyIsDefault ? 'badge-warning' : 'badge-success'}">
+                ${state.meta?.loginPasskeyIsDefault ? 'Default Passkey Active' : 'Custom Passkey Set'}
+              </span>
+            </div>
+            <div class="form-grid">
+              <div class="form-group">
+                <label>Confirm Admin Password</label>
+                <div class="password-wrap">
+                  <input id="loginPkAdminPw" type="password" class="input" placeholder="Your Admin login password" />
+                  <button type="button" class="pw-toggle-btn" data-toggle-pw="loginPkAdminPw" aria-label="Show password">${fi('eye')}</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>New Login Passkey (min 4 chars)</label>
+                <div class="password-wrap">
+                  <input id="loginPkNew" type="password" class="input" placeholder="Set custom Login Passkey" />
+                  <button type="button" class="pw-toggle-btn" data-toggle-pw="loginPkNew" aria-label="Show passkey">${fi('eye')}</button>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="loginPkSaveBtn" style="margin-top:8px;">
+              ${fi('key')} Update Login Passkey
+            </button>
+          </div>
+        ` : ''}
+
+        ${auditRes.logs.length > 0 ? `
+          <div>
+            <strong style="font-size:13px;display:block;margin-bottom:6px;">Recent Security Activity</strong>
+            <div class="checklist-list" style="max-height:140px;overflow-y:auto;">
+              ${auditRes.logs.slice(0, 6).map((l) => `
+                <div class="checklist-row" style="font-size:12px;">
+                  <span><strong>${esc(l.event_type)}</strong> · ${esc(l.details || '')}</span>
+                  <span style="color:var(--text-muted);">${esc(fmtDateTime(l.created_at))}</span>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `,
+    `<button class="btn btn-secondary" id="cpCancel">Close</button><button class="btn btn-primary" id="cpSave">Update Password</button>`,
+    true
+  );
+
   document.getElementById('cpCancel').onclick = closeModal;
   document.getElementById('cpSave').onclick = async () => {
     try {
@@ -2407,11 +2923,51 @@ function openChangePasswordModal() {
         })
       });
       closeModal();
-      showToast('Password updated successfully');
+      showFormConfirmation('Password Updated', 'Your account password has been changed and updated securely.');
     } catch (err) {
       showToast(err.message, true);
     }
   };
+  document.getElementById('logoutOtherDevicesBtn').onclick = async () => {
+    await api('/api/auth/logout-all', { method: 'POST', body: JSON.stringify({ keepCurrent: true }) });
+    showToast('Signed out of all other devices');
+    openChangePasswordModal();
+  };
+  document.getElementById('modalCard').querySelectorAll('[data-revoke-sess]').forEach((b) => {
+    b.onclick = () => {
+      confirmDeleteWithPasskey({
+        title: 'Revoke Device Session',
+        itemLabel: 'Signed-In Device Session',
+        message: 'This will immediately sign out that device session.',
+        onConfirm: async () => {
+          await deleteApi(`/api/auth/sessions/${b.dataset.revokeSess}`);
+          showToast('Session revoked');
+          openChangePasswordModal();
+        }
+      });
+    };
+  });
+  if (document.getElementById('openBrandingSettingsBtn')) {
+    document.getElementById('openBrandingSettingsBtn').onclick = () => openBrandingSettingsModal();
+  }
+  if (document.getElementById('loginPkSaveBtn')) {
+    document.getElementById('loginPkSaveBtn').onclick = async () => {
+      try {
+        await api('/api/security/login-passkey', {
+          method: 'PUT',
+          body: JSON.stringify({
+            currentPassword: document.getElementById('loginPkAdminPw').value,
+            newPasskey: document.getElementById('loginPkNew').value
+          })
+        });
+        await loadMeta();
+        openChangePasswordModal();
+        showFormConfirmation('Login Access Passkey Updated', 'Team Login Access Passkey has been saved and updated.');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    };
+  }
 }
 
 /* ---------------- GOHIGHLEVEL INTEGRATION VIEW ---------------- */
@@ -2549,13 +3105,178 @@ async function renderGhlView() {
             stageMappings
           })
         });
-        showToast('GoHighLevel configuration & stage mappings saved');
         await renderGhlView();
+        showFormConfirmation('GoHighLevel Settings Saved', 'API settings and all 12-stage GHL mappings have been updated.');
       } catch (err) {
         showToast(err.message, true);
       }
     };
   }
+}
+
+/* ---------------- MODAL: CSV BULK LEAD IMPORT ---------------- */
+function openCsvLeadImportModal() {
+  const pipelines = state.meta?.pipelines || [];
+  const defaultPipId = state.selectedPipelineId || pipelines[0]?.id || 'pip-short-sale';
+  const cats = state.meta?.contactCategories || ['Seller', 'General Lead', 'Buyer', 'Investor'];
+
+  openModal(
+    'Import Leads from CSV',
+    `
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <div style="background:var(--primary-soft);border:1px solid #d9d1ff;border-radius:10px;padding:12px 14px;font-size:13px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <span>Upload any <code>.csv</code> file (supports <strong>fullName, email, phone, address, city, state, zip, estimatedValue, mortgageBalance, lenderName, foreclosureDate, referralSource, category, notes</strong>).</span>
+          <button type="button" class="btn btn-secondary btn-sm" id="downloadCsvTplBtn">${fi('download')} Sample CSV Template</button>
+        </div>
+
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Target Pipeline</label>
+            <select id="csvPipeline" class="input-select">
+              ${pipelines.map((pip) => `<option value="${esc(pip.id)}" ${pip.id === defaultPipId ? 'selected' : ''}>${esc(pip.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Default Lead Category</label>
+            <select id="csvCategory" class="input-select">
+              ${cats.map((c) => `<option value="${esc(c)}" ${c === 'Seller' ? 'selected' : ''}>${esc(c)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Default Referral / Lead Source</label>
+            <input id="csvSource" class="input" value="CSV Lead Import" />
+          </div>
+          <div class="form-group" style="justify-content:flex-end;">
+            <label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer;margin-top:22px;">
+              <input type="checkbox" id="csvCreateProps" checked style="width:16px;height:16px;" />
+              <span>Create Pipeline Property Deals when address is present</span>
+            </label>
+          </div>
+          <div class="form-group full">
+            <label>Upload CSV File (.csv)</label>
+            <input id="csvFileInput" type="file" accept=".csv,text/csv" class="input" style="padding:10px 12px;" />
+          </div>
+          <div class="form-group full">
+            <label>Or Paste CSV Content Directly</label>
+            <textarea id="csvPasteInput" class="textarea" rows="5" placeholder="fullName,email,phone,address,city,state,zip,estimatedValue,mortgageBalance,lenderName,notes&#10;Maria Lopez,maria@example.com,8135550192,412 Sunset Ct,Tampa,FL,33604,345000,390000,Mr. Cooper,Short sale lead"></textarea>
+          </div>
+        </div>
+
+        <div id="csvPreviewBox" class="hidden" style="border:1px solid var(--border);border-radius:10px;padding:10px 12px;background:#faf9ff;font-size:12.5px;"></div>
+        <div id="csvImportResult" class="hidden" style="border-radius:10px;padding:12px 14px;font-size:13px;"></div>
+      </div>
+    `,
+    `<button type="button" class="btn btn-secondary" id="csvCancelBtn">Close</button><button type="button" class="btn btn-primary" id="csvRunImportBtn">${fi('file-import')} Import Leads to CRM</button>`,
+    true
+  );
+
+  document.getElementById('csvCancelBtn').onclick = closeModal;
+
+  document.getElementById('downloadCsvTplBtn').onclick = async () => {
+    try {
+      const token = getAuthToken();
+      const res = await fetch('/api/leads/import-template.csv', {
+        credentials: 'same-origin',
+        headers: token ? { Authorization: `Bearer ${token}` } : {}
+      });
+      if (!res.ok) throw new Error('Unable to download template');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'proaction-leads-template.csv';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  function renderCsvQuickPreview(text) {
+    const box = document.getElementById('csvPreviewBox');
+    const lines = String(text || '').split(/\r?\n/).filter((l) => l.trim());
+    if (lines.length < 2) {
+      box.classList.add('hidden');
+      return;
+    }
+    const sampleLines = lines.slice(0, 6);
+    box.innerHTML = `<strong>Detected ~${lines.length - 1} lead row(s)</strong><pre style="margin:6px 0 0;font-size:11.5px;white-space:pre-wrap;overflow-x:auto;color:var(--text-muted);">${esc(sampleLines.join('\n'))}</pre>`;
+    box.classList.remove('hidden');
+  }
+
+  document.getElementById('csvFileInput').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    renderCsvQuickPreview(text);
+  };
+  document.getElementById('csvPasteInput').oninput = (e) => {
+    renderCsvQuickPreview(e.target.value);
+  };
+
+  document.getElementById('csvRunImportBtn').onclick = async () => {
+    const btn = document.getElementById('csvRunImportBtn');
+    const resultBox = document.getElementById('csvImportResult');
+    const file = document.getElementById('csvFileInput').files?.[0];
+    const pasted = document.getElementById('csvPasteInput').value.trim();
+
+    if (!file && !pasted) {
+      showToast('Please select a CSV file or paste CSV rows first.', true);
+      return;
+    }
+
+    btn.disabled = true;
+    const origHtml = btn.innerHTML;
+    btn.textContent = 'Importing Leads...';
+    resultBox.classList.add('hidden');
+
+    try {
+      const pipelineId = document.getElementById('csvPipeline').value;
+      const defaultCategory = document.getElementById('csvCategory').value;
+      const defaultReferralSource = document.getElementById('csvSource').value.trim();
+      const createProperties = document.getElementById('csvCreateProps').checked;
+
+      let res;
+      if (file) {
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('pipelineId', pipelineId);
+        fd.append('defaultCategory', defaultCategory);
+        fd.append('defaultReferralSource', defaultReferralSource);
+        fd.append('createProperties', String(createProperties));
+        res = await api('/api/leads/import-csv', { method: 'POST', body: fd });
+      } else {
+        res = await api('/api/leads/import-csv', {
+          method: 'POST',
+          body: JSON.stringify({ csvText: pasted, pipelineId, defaultCategory, defaultReferralSource, createProperties })
+        });
+      }
+
+      resultBox.style.background = 'var(--success-soft)';
+      resultBox.style.border = '1px solid #bbead0';
+      resultBox.innerHTML = `
+        <div style="font-weight:700;color:var(--success);margin-bottom:4px;">CSV Import Completed!</div>
+        <div>Imported: <strong>${res.importedCount}</strong> / ${res.totalRows} row(s) · Property Deals Created: <strong>${res.propertiesCreated}</strong> · New Contacts: <strong>${res.contactsCreated}</strong> · Matched Existing: <strong>${res.contactsMatched}</strong> · Skipped: <strong>${res.skippedCount}</strong></div>
+        ${res.errors?.length ? `<div style="margin-top:6px;color:var(--danger);font-size:12px;">Skipped details: ${res.errors.slice(0, 5).map((e) => `Row ${e.row}: ${esc(e.reason)}`).join(' | ')}</div>` : ''}
+      `;
+      resultBox.classList.remove('hidden');
+      showToast(`Imported ${res.importedCount} lead(s) from CSV`);
+      if (state.view === 'pipeline') await renderPipeline();
+      else if (state.view === 'contacts') await crmUi.renderContactsView();
+      else if (state.view === 'dashboard') await renderDashboard();
+    } catch (err) {
+      resultBox.style.background = 'var(--danger-soft)';
+      resultBox.style.border = '1px solid #f5b7b1';
+      resultBox.textContent = err.message;
+      resultBox.classList.remove('hidden');
+      showToast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
+  };
 }
 
 /* ---------------- MODAL: NEW PROPERTY LEAD ---------------- */
@@ -2615,22 +3336,82 @@ function openNewPropertyModal() {
     try {
       const res = await api('/api/properties', { method: 'POST', body: JSON.stringify(payload) });
       closeModal();
-      showToast('New property lead created with full pipeline checklists');
       // Show full pipeline stages by default (not single stage)
       await navigate('pipeline', {
         pipelineId: res.property.pipeline_id,
         highlightStageId: res.property.current_stage_id
       });
+      showFormConfirmation('New Property Lead Created', `Property "${payload.address}" has been added with all 12 pipeline checklists initialized.`);
     } catch (err) {
       showToast(err.message, true);
     }
   };
 }
 
+let notifPollTimer = null;
+let knownNotifIds = null;
+
+async function pollNotifications(announceNew = true) {
+  if (!state.user) return;
+  try {
+    const res = await api('/api/notifications?limit=25');
+    const items = res.notifications || [];
+    const s = state.latestDashboard?.summary || {};
+    const total = (s.totalOverdueTasks || 0) + (s.overdueRemindersCount || 0) + (s.dueSoonRemindersCount || 0) + (s.criticalForeclosuresCount || 0) + (res.unreadCount || 0);
+    const dot = document.getElementById('topAlertDot');
+    if (dot) {
+      if (total > 0) {
+        dot.textContent = String(total);
+        dot.classList.remove('hidden');
+      } else {
+        dot.classList.add('hidden');
+      }
+    }
+
+    if (knownNotifIds === null) {
+      knownNotifIds = new Set(items.map((i) => i.id));
+      return;
+    }
+
+    if (announceNew) {
+      const freshUnread = items.filter((i) => !i.is_read && !knownNotifIds.has(i.id));
+      for (const n of freshUnread.slice(0, 3)) {
+        showToast(`${n.title}: ${n.message}`);
+        if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
+          try {
+            new window.Notification(n.title, { body: n.message });
+          } catch {
+            // Ignore browser Notification constructor errors
+          }
+        }
+      }
+    }
+    items.forEach((i) => knownNotifIds.add(i.id));
+  } catch {
+    // Non-fatal background notification poll
+  }
+}
+
+function startNotificationPolling() {
+  stopNotificationPolling();
+  knownNotifIds = null;
+  pollNotifications(false);
+  notifPollTimer = setInterval(() => pollNotifications(true), 25000);
+}
+
+function stopNotificationPolling() {
+  if (notifPollTimer) {
+    clearInterval(notifPollTimer);
+    notifPollTimer = null;
+  }
+  knownNotifIds = null;
+}
+
 /* ---------------- BOOTSTRAP ---------------- */
 async function startAuthenticatedSession() {
   showAppShell();
-  await loadMeta();
+  await Promise.all([loadMeta(), loadAndApplyBranding()]);
+  startNotificationPolling();
 
   const params = new URLSearchParams(window.location.search);
   if (params.get('ghl_embed') === '1') {
@@ -2677,13 +3458,17 @@ function bindGlobalListeners() {
     e.preventDefault();
     clearAuthMessages();
     try {
-      await api('/api/auth/login', {
+      const rememberMe = Boolean(document.getElementById('loginRememberMe')?.checked);
+      const res = await api('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({
           email: document.getElementById('loginEmail').value.trim(),
-          password: document.getElementById('loginPassword').value
+          password: document.getElementById('loginPassword').value,
+          passkey: document.getElementById('loginPasskey').value.trim(),
+          rememberMe
         })
       });
+      if (res.token) setAuthToken(res.token, rememberMe);
       await startAuthenticatedSession();
     } catch (err) {
       showAuthError(err.message);
@@ -2694,16 +3479,19 @@ function bindGlobalListeners() {
     e.preventDefault();
     clearAuthMessages();
     try {
-      await api('/api/auth/register', {
+      const res = await api('/api/auth/register', {
         method: 'POST',
         body: JSON.stringify({
           name: document.getElementById('regName').value.trim(),
           email: document.getElementById('regEmail').value.trim(),
           role: document.getElementById('regRole').value,
           title: document.getElementById('regTitle').value.trim(),
-          password: document.getElementById('regPassword').value
+          password: document.getElementById('regPassword').value,
+          passkey: document.getElementById('regPasskey')?.value.trim() || '',
+          inviteToken: document.getElementById('regInviteToken')?.value || ''
         })
       });
+      if (res.token) setAuthToken(res.token, true);
       await startAuthenticatedSession();
     } catch (err) {
       showAuthError(err.message);
@@ -2753,10 +3541,12 @@ function bindGlobalListeners() {
   };
 
   document.getElementById('logoutBtn').onclick = async () => {
+    stopNotificationPolling();
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    clearAuthToken();
     state.user = null;
     state.meta = null;
-    const status = await fetch('/api/auth/status').then((r) => r.json());
+    const status = await fetch('/api/auth/status', { credentials: 'same-origin' }).then((r) => r.json());
     showAuthScreen(status.needsBootstrap);
   };
 
@@ -2780,11 +3570,208 @@ function bindGlobalListeners() {
   };
 }
 
+function applyBrandingData(b) {
+  if (!b) return;
+  const freshBust = `t=${Date.now()}`;
+  const logoSrc = b.logoUrl ? `${b.logoUrl}${b.logoUrl.includes('?') ? '&' : '?'}${freshBust}` : `/api/branding/logo?${freshBust}`;
+  const favSrc = b.faviconUrl ? `${b.faviconUrl}${b.faviconUrl.includes('?') ? '&' : '?'}${freshBust}` : `/api/branding/favicon?${freshBust}`;
+
+  state.branding = {
+    ...b,
+    logoUrl: logoSrc,
+    faviconUrl: favSrc
+  };
+
+  // Replace icon links cleanly so Chromium/Firefox immediately repaint tab favicon
+  document.querySelectorAll('link[rel*="icon"]').forEach((el) => el.remove());
+  const link = document.createElement('link');
+  link.rel = 'icon';
+  link.href = favSrc;
+  document.head.appendChild(link);
+
+  document.querySelectorAll('.brand-mark').forEach((el) => {
+    if (b.hasLogo) {
+      el.style.background = '#ffffff';
+      el.innerHTML = `<img src="${esc(logoSrc)}" alt="Logo" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;display:block;padding:3px;" />`;
+    } else {
+      el.style.background = '';
+      el.innerHTML = fi('home', true);
+    }
+  });
+  if (b.brandName) {
+    document.querySelectorAll('.auth-brand .brand-name, .sidebar .brand .brand-name').forEach((el) => {
+      el.textContent = b.brandName;
+    });
+  }
+  if (b.brandSub) {
+    document.querySelectorAll('.auth-brand .brand-sub, .sidebar .brand .brand-sub').forEach((el) => {
+      el.textContent = b.brandSub;
+    });
+  }
+}
+
+async function loadAndApplyBranding() {
+  try {
+    const res = await fetch(`/api/branding?t=${Date.now()}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const b = await res.json();
+    applyBrandingData(b);
+  } catch {
+    // Ignore non-fatal branding load errors
+  }
+}
+
+async function openBrandingSettingsModal() {
+  await loadAndApplyBranding();
+  const b = state.branding || { brandName: 'ProAction Properties', brandSub: 'Short-Sale CRM & Pipeline', logoUrl: `/api/branding/logo?t=${Date.now()}`, faviconUrl: `/api/branding/favicon?t=${Date.now()}` };
+
+  openModal(
+    'Brand Logo, Favicon & Document Watermark',
+    `
+      <div id="brErrBox" class="auth-error hidden" style="margin-bottom:12px;"></div>
+      <div class="form-grid">
+        <div class="form-group">
+          <label>Website / Company Name</label>
+          <input id="brName" class="input" value="${esc(b.brandName || 'ProAction Properties')}" />
+        </div>
+        <div class="form-group">
+          <label>Tagline / Subtitle</label>
+          <input id="brSub" class="input" value="${esc(b.brandSub || 'Short-Sale CRM & Pipeline')}" />
+        </div>
+
+        <div class="form-group">
+          <label>Current Logo Preview</label>
+          <div style="border:1px dashed var(--border);border-radius:12px;padding:12px;background:#faf9ff;display:flex;align-items:center;gap:12px;">
+            <img id="brLogoPreview" src="${esc(b.logoUrl || '/api/branding/logo')}" alt="Logo" style="width:58px;height:58px;object-fit:contain;border-radius:10px;background:#fff;border:1px solid var(--border);padding:4px;" />
+            <div style="font-size:12px;color:var(--text-muted);line-height:1.45;">
+              Appears in CRM header, forms, Document Reports &amp; as a <strong>low-opacity PDF watermark</strong> (PNG/JPG recommended for PDF).
+            </div>
+          </div>
+        </div>
+        <div class="form-group">
+          <label>Current Favicon Preview</label>
+          <div style="border:1px dashed var(--border);border-radius:12px;padding:12px;background:#faf9ff;display:flex;align-items:center;gap:12px;">
+            <img id="brFavPreview" src="${esc(b.faviconUrl || '/api/branding/favicon')}" alt="Favicon" style="width:42px;height:42px;object-fit:contain;border-radius:8px;background:#fff;border:1px solid var(--border);padding:4px;" />
+            <div style="font-size:12px;color:var(--text-muted);line-height:1.45;">
+              Shown in browser tabs across Team CRM, E-Signature Portal &amp; all public collection forms.
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Upload New Logo (PNG, JPG, SVG, WebP)</label>
+          <input id="brLogoFile" type="file" accept=".png,.jpg,.jpeg,.svg,.webp" class="input" style="padding:10px;" />
+          ${b.hasLogo ? `<label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;font-weight:500;"><input type="checkbox" id="brRemoveLogo" /> Reset to default logo</label>` : ''}
+        </div>
+        <div class="form-group">
+          <label>Upload New Favicon (PNG, ICO, SVG)</label>
+          <input id="brFavFile" type="file" accept=".png,.ico,.svg,.jpg,.jpeg" class="input" style="padding:10px;" />
+          ${b.hasFavicon ? `<label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;font-weight:500;"><input type="checkbox" id="brRemoveFav" /> Reset to default favicon</label>` : ''}
+        </div>
+      </div>
+    `,
+    `<button type="button" class="btn btn-secondary" id="brCancelBtn">Cancel</button><button type="button" class="btn btn-primary" id="brSaveBtn">${fi('check')} Save Branding</button>`,
+    true
+  );
+
+  document.getElementById('brCancelBtn').onclick = closeModal;
+  document.getElementById('brLogoFile').onchange = (e) => {
+    const f = e.target.files?.[0];
+    if (f) document.getElementById('brLogoPreview').src = URL.createObjectURL(f);
+  };
+  document.getElementById('brFavFile').onchange = (e) => {
+    const f = e.target.files?.[0];
+    if (f) document.getElementById('brFavPreview').src = URL.createObjectURL(f);
+  };
+
+  document.getElementById('brSaveBtn').onclick = async () => {
+    const saveBtn = document.getElementById('brSaveBtn');
+    const errBox = document.getElementById('brErrBox');
+    errBox.classList.add('hidden');
+
+    const fd = new FormData();
+    fd.append('brandName', document.getElementById('brName').value.trim());
+    fd.append('brandSub', document.getElementById('brSub').value.trim());
+    const logoFile = document.getElementById('brLogoFile').files?.[0];
+    const favFile = document.getElementById('brFavFile').files?.[0];
+    if (logoFile) fd.append('logo', logoFile);
+    if (favFile) fd.append('favicon', favFile);
+    if (document.getElementById('brRemoveLogo')?.checked) fd.append('removeLogo', 'true');
+    if (document.getElementById('brRemoveFav')?.checked) fd.append('removeFavicon', 'true');
+
+    saveBtn.disabled = true;
+    const origHtml = saveBtn.innerHTML;
+    saveBtn.textContent = 'Saving Branding...';
+
+    try {
+      const saved = await api('/api/branding', { method: 'POST', body: fd });
+      applyBrandingData(saved);
+      closeModal();
+      showFormConfirmation('Logo, Favicon & Watermark Updated', 'Branding updated across all pages, Document Reports, and generated PDF watermarks.');
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+      showToast(err.message, true);
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.innerHTML = origHtml;
+    }
+  };
+}
+
 async function init() {
   bindGlobalListeners();
-  const status = await fetch('/api/auth/status', { credentials: 'same-origin' }).then((r) => r.json());
+  loadAndApplyBranding();
+  const headers = {};
+  const token = getAuthToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch('/api/auth/status', { credentials: 'same-origin', headers });
+  const contentType = res.headers.get('content-type') || '';
+  if (!res.ok || !contentType.includes('application/json')) {
+    const bodyText = await res.text().catch(() => '');
+    throw new Error(`API unavailable (${res.status}): ${bodyText.slice(0, 120) || 'Check server / DATABASE_URL configuration.'}`);
+  }
+  const status = await res.json();
   if (!status.authenticated) {
+    clearAuthToken();
     showAuthScreen(status.needsBootstrap);
+    const inviteToken = new URLSearchParams(window.location.search).get('invite');
+    if (inviteToken) {
+      try {
+        const invRes = await fetch(`/api/auth/invite/${encodeURIComponent(inviteToken)}`);
+        const invData = await invRes.json();
+        if (!invRes.ok) throw new Error(invData.error || 'Invalid invitation');
+        switchAuthTab('register');
+        document.getElementById('regInviteToken').value = inviteToken;
+        document.getElementById('regPasskeyGroup')?.classList.add('hidden');
+        if (document.getElementById('regPasskey')) document.getElementById('regPasskey').required = false;
+        document.getElementById('regEmail').value = invData.email || '';
+        document.getElementById('regEmail').readOnly = true;
+        if (invData.name) document.getElementById('regName').value = invData.name;
+        if (invData.title) document.getElementById('regTitle').value = invData.title;
+        if (invData.role) {
+          const roleSel = document.getElementById('regRole');
+          if (!Array.from(roleSel.options).some((o) => o.value === invData.role)) {
+            const opt = document.createElement('option');
+            opt.value = invData.role;
+            opt.textContent = invData.role;
+            roleSel.appendChild(opt);
+          }
+          roleSel.value = invData.role;
+          roleSel.disabled = true;
+        }
+        const notice = document.getElementById('authNotice');
+        notice.textContent = `Team Invitation: ${invData.invitedByName || 'Admin'} invited you as ${invData.role}. Choose your password below to activate your account.`;
+        notice.classList.remove('hidden');
+      } catch (invErr) {
+        showAuthError(invErr.message);
+      }
+    } else if (status.ephemeralWarning) {
+      const notice = document.getElementById('authNotice');
+      notice.textContent = 'Notice: DATABASE_URL is not configured on this serverless host. Set DATABASE_URL (PostgreSQL) in Environment Variables so accounts and data persist.';
+      notice.classList.remove('hidden');
+    }
     return;
   }
   await startAuthenticatedSession();
@@ -2792,5 +3779,6 @@ async function init() {
 
 init().catch((err) => {
   console.error(err);
-  showToast(err.message, true);
+  showAuthScreen(false);
+  showAuthError(err.message || 'Unable to connect to CRM backend.');
 });

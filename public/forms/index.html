@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Public Forms &amp; Embed Hub — ProAction Properties</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/vendor/flaticon/css/regular/rounded.css" />
+  <link rel="stylesheet" href="/vendor/flaticon/css/solid/rounded.css" />
+  <link rel="icon" href="/api/branding/favicon" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="public-intake-body">
+  <div class="intake-shell" style="max-width:1020px;">
+    <div class="intake-header">
+      <div class="brand" style="border-bottom:none;padding:0;margin:0;">
+        <div class="brand-mark"><i class="fi fi-sr-home"></i></div>
+        <div>
+          <div class="brand-name" style="color:var(--text);">ProAction Properties</div>
+          <div class="brand-sub" style="color:var(--text-muted);">All 6 Public Data Collection Pages &amp; Universal Embed Codes</div>
+        </div>
+      </div>
+      <a href="/" class="btn btn-primary btn-sm"><i class="fi fi-rr-user"></i> Team CRM Login</a>
+    </div>
+
+    <div id="formsHubGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px;"></div>
+  </div>
+
+  <div id="hubModalBackdrop" class="modal-backdrop hidden">
+    <div id="hubModalCard" class="modal-card" style="width:min(860px,100%);"></div>
+  </div>
+
+  <script>
+    (function () {
+      const origin = window.location.origin;
+      const forms = [
+        {
+          key: 'new-lead',
+          icon: 'user-add',
+          title: '1. New Lead Registration Form',
+          path: '/forms/new-lead.html',
+          desc: 'Capture general or distressed property leads, create a Contact, and initialize all 12 pipeline stages automatically.'
+        },
+        {
+          key: 'buyer',
+          icon: 'key',
+          title: '2. Buyer Information Form',
+          path: '/forms/buyer.html',
+          desc: 'Collect buyer criteria, financing method, conditional pre-approval details, and proof of funds uploads.'
+        },
+        {
+          key: 'seller',
+          icon: 'building',
+          title: '3. Seller Information & Authorization Form',
+          path: '/forms/seller.html',
+          desc: 'Collect homeowner mortgage payoff, hardship circumstances, foreclosure details, and mandatory Seller Authorization signature.'
+        },
+        {
+          key: 'investor',
+          icon: 'chart-histogram',
+          title: '4. Investor Information Form',
+          path: '/forms/investor.html',
+          desc: 'Capture investor LLC entity, strategies, target markets, ROI criteria, capital source, and proof of funds.'
+        },
+        {
+          key: 'contact',
+          icon: 'envelope',
+          title: '5. Contact Us & Free Consultation',
+          path: '/forms/contact.html',
+          desc: 'Quick no-pressure homeowner, investor, or partner inquiry form connected straight to CRM Contacts & Notifications.'
+        },
+        {
+          key: 'documents',
+          icon: 'folder-upload',
+          title: '6. Client Document Upload Portal',
+          path: '/forms/documents.html',
+          desc: 'Collect hardship letters, mortgage statements, bank statements, pay stubs, tax returns, or proof of funds directly into Property Files.'
+        }
+      ];
+
+      const grid = document.getElementById('formsHubGrid');
+      grid.innerHTML = forms.map((f) => `
+        <div class="card">
+          <div class="card-header">
+            <div class="card-title-group">
+              <div class="card-title-icon"><i class="fi fi-sr-${f.icon}"></i></div>
+              <h2 class="card-title" style="font-size:15.5px;">${f.title}</h2>
+            </div>
+          </div>
+          <div class="card-body" style="display:flex;flex-direction:column;gap:12px;">
+            <p style="margin:0;font-size:13px;color:var(--text-muted);line-height:1.5;">${f.desc}</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <a href="${f.path}" target="_blank" class="btn btn-primary btn-sm"><i class="fi fi-rr-arrow-up-right-from-square"></i> Open Form</a>
+              <button type="button" class="btn btn-secondary btn-sm" data-preview="${f.key}"><i class="fi fi-rr-eye"></i> Preview</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-copy-url="${origin + f.path}"><i class="fi fi-rr-copy"></i> Copy Link</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-embed="${f.key}"><i class="fi fi-rr-code-simple"></i> Embed Code</button>
+            </div>
+          </div>
+        </div>
+      `).join('');
+
+      function closeHubModal() {
+        document.getElementById('hubModalBackdrop').classList.add('hidden');
+        document.getElementById('hubModalCard').innerHTML = '';
+      }
+
+      function openHubModal(title, bodyHtml) {
+        const card = document.getElementById('hubModalCard');
+        card.innerHTML = `
+          <div class="modal-header">
+            <h3 style="margin:0;font-size:16px;">${title}</h3>
+            <button type="button" class="btn btn-secondary btn-sm" id="hubModalClose">Close</button>
+          </div>
+          <div class="modal-body">${bodyHtml}</div>
+        `;
+        document.getElementById('hubModalBackdrop').classList.remove('hidden');
+        document.getElementById('hubModalClose').onclick = closeHubModal;
+      }
+
+      grid.querySelectorAll('[data-copy-url]').forEach((b) => {
+        b.onclick = () => {
+          navigator.clipboard?.writeText(b.dataset.copyUrl);
+          b.textContent = 'Copied!';
+          setTimeout(() => { b.innerHTML = '<i class="fi fi-rr-copy"></i> Copy Link'; }, 1400);
+        };
+      });
+
+      grid.querySelectorAll('[data-preview]').forEach((b) => {
+        b.onclick = () => {
+          const f = forms.find((x) => x.key === b.dataset.preview);
+          openHubModal(
+            `Live Form Preview — ${f.title}`,
+            `<iframe src="${f.path}?embed=1" style="width:100%;height:70vh;border:1px solid var(--border);border-radius:12px;background:#fff;"></iframe>`
+          );
+        };
+      });
+
+      grid.querySelectorAll('[data-embed]').forEach((b) => {
+        b.onclick = () => {
+          const f = forms.find((x) => x.key === b.dataset.embed);
+          const widgetCode = `<div data-proaction-form="${f.key}"></div>\n<script src="${origin}/forms/embed.js" async><\/script>`;
+          const iframeCode = `<iframe src="${origin}${f.path}?embed=1" title="${f.title}" style="width:100%;min-height:820px;border:0;border-radius:12px;" loading="lazy"></iframe>`;
+          openHubModal(
+            `Embed Code — ${f.title}`,
+            `
+              <div style="display:flex;flex-direction:column;gap:14px;">
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                    <strong style="font-size:13px;">Option 1: Universal Auto-Resizing Embed Script (WordPress, GHL Funnels, Webflow, Wix, Shopify, HTML)</strong>
+                    <button type="button" class="btn btn-primary btn-sm" data-copy-el="widgetSnippet">Copy Script</button>
+                  </div>
+                  <textarea id="widgetSnippet" class="textarea" rows="3" readonly onclick="this.select()">${widgetCode}</textarea>
+                </div>
+                <div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                    <strong style="font-size:13px;">Option 2: Direct Responsive Iframe Code</strong>
+                    <button type="button" class="btn btn-secondary btn-sm" data-copy-el="iframeSnippet">Copy Iframe</button>
+                  </div>
+                  <textarea id="iframeSnippet" class="textarea" rows="3" readonly onclick="this.select()">${iframeCode}</textarea>
+                </div>
+              </div>
+            `
+          );
+          document.getElementById('hubModalCard').querySelectorAll('[data-copy-el]').forEach((btn) => {
+            btn.onclick = () => {
+              const ta = document.getElementById(btn.dataset.copyEl);
+              navigator.clipboard?.writeText(ta.value);
+              btn.textContent = 'Copied!';
+              setTimeout(() => { btn.textContent = 'Copy'; }, 1400);
+            };
+          });
+        };
+      });
+    })();
+  </script>
+</body>
+</html>

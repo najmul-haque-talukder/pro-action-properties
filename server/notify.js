@@ -5,13 +5,14 @@ function uid(prefix) {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 }
 
-function createNotification(db, { recipientUserId = null, eventType, title, message, entityType = null, entityId = null }) {
+async function createNotification(db, { recipientUserId = null, eventType, title, message, entityType = null, entityId = null }) {
   const id = uid('ntf');
   const now = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO notifications (id, recipient_user_id, event_type, title, message, entity_type, entity_id, is_read, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
-  `).run(id, recipientUserId, eventType, title, message, entityType, entityId, now);
+  await db.run(
+    `INSERT INTO notifications (id, recipient_user_id, event_type, title, message, entity_type, entity_id, is_read, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+    [id, recipientUserId, eventType, title, message, entityType, entityId, now]
+  );
   return id;
 }
 
@@ -24,10 +25,11 @@ async function sendEmail(db, { to, subject, text }) {
 
   const host = process.env.SMTP_HOST;
   if (!host) {
-    db.prepare(`
-      INSERT INTO email_outbox (id, recipient_email, subject, body_text, status, error_text, created_at)
-      VALUES (?, ?, ?, ?, 'logged_local', 'SMTP_HOST not configured; recorded in local email outbox.', ?)
-    `).run(id, String(to).trim(), subject, text, now);
+    await db.run(
+      `INSERT INTO email_outbox (id, recipient_email, subject, body_text, status, error_text, created_at)
+       VALUES (?, ?, ?, ?, 'logged_local', 'SMTP_HOST not configured; recorded in local email outbox.', ?)`,
+      [id, String(to).trim(), subject, text, now]
+    );
     return { id, status: 'logged_local' };
   }
 
@@ -46,21 +48,23 @@ async function sendEmail(db, { to, subject, text }) {
       subject,
       text
     });
-    db.prepare(`
-      INSERT INTO email_outbox (id, recipient_email, subject, body_text, status, error_text, created_at)
-      VALUES (?, ?, ?, ?, 'sent', '', ?)
-    `).run(id, String(to).trim(), subject, text, now);
+    await db.run(
+      `INSERT INTO email_outbox (id, recipient_email, subject, body_text, status, error_text, created_at)
+       VALUES (?, ?, ?, ?, 'sent', '', ?)`,
+      [id, String(to).trim(), subject, text, now]
+    );
     return { id, status: 'sent' };
   } catch (err) {
-    db.prepare(`
-      INSERT INTO email_outbox (id, recipient_email, subject, body_text, status, error_text, created_at)
-      VALUES (?, ?, ?, ?, 'error', ?, ?)
-    `).run(id, String(to).trim(), subject, text, err.message, now);
+    await db.run(
+      `INSERT INTO email_outbox (id, recipient_email, subject, body_text, status, error_text, created_at)
+       VALUES (?, ?, ?, ?, 'error', ?, ?)`,
+      [id, String(to).trim(), subject, text, err.message, now]
+    );
     return { id, status: 'error', error: err.message };
   }
 }
 
-function checkDeadlinesAndGenerateNotifications(db) {
+async function checkDeadlinesAndGenerateNotifications(db) {
   const todayStr = new Date().toISOString().slice(0, 10);
   const soonDate = new Date();
   soonDate.setDate(soonDate.getDate() + 2);
@@ -69,21 +73,23 @@ function checkDeadlinesAndGenerateNotifications(db) {
   let generated = 0;
 
   // 1. Overdue checklist tasks
-  const overdueTasks = db.prepare(`
-    SELECT c.id, c.property_id, c.title, c.due_date, c.assigned_to_id, p.address
-    FROM property_checklist_items c
-    JOIN properties p ON p.id = c.property_id
-    WHERE p.status = 'active' AND c.is_completed = 0 AND c.due_date IS NOT NULL AND c.due_date < ?
-  `).all(todayStr);
+  const overdueTasks = await db.all(
+    `SELECT c.id, c.property_id, c.title, c.due_date, c.assigned_to_id, p.address
+     FROM property_checklist_items c
+     JOIN properties p ON p.id = c.property_id
+     WHERE p.status = 'active' AND c.is_completed = 0 AND c.due_date IS NOT NULL AND c.due_date < ?`,
+    [todayStr]
+  );
 
   for (const t of overdueTasks) {
-    const exists = db.prepare(`
-      SELECT id FROM notifications
-      WHERE event_type = 'task_overdue' AND entity_id = ? AND created_at >= ?
-      LIMIT 1
-    `).get(t.id, todayStr);
+    const exists = await db.get(
+      `SELECT id FROM notifications
+       WHERE event_type = 'task_overdue' AND entity_id = ? AND created_at >= ?
+       LIMIT 1`,
+      [t.id, todayStr]
+    );
     if (!exists) {
-      createNotification(db, {
+      await createNotification(db, {
         recipientUserId: t.assigned_to_id || null,
         eventType: 'task_overdue',
         title: `Overdue Task: ${t.title}`,
@@ -96,21 +102,23 @@ function checkDeadlinesAndGenerateNotifications(db) {
   }
 
   // 2. Upcoming checklist deadlines (due within 48 hours)
-  const upcomingTasks = db.prepare(`
-    SELECT c.id, c.property_id, c.title, c.due_date, c.assigned_to_id, p.address
-    FROM property_checklist_items c
-    JOIN properties p ON p.id = c.property_id
-    WHERE p.status = 'active' AND c.is_completed = 0 AND c.due_date IS NOT NULL AND c.due_date >= ? AND c.due_date <= ?
-  `).all(todayStr, soonStr);
+  const upcomingTasks = await db.all(
+    `SELECT c.id, c.property_id, c.title, c.due_date, c.assigned_to_id, p.address
+     FROM property_checklist_items c
+     JOIN properties p ON p.id = c.property_id
+     WHERE p.status = 'active' AND c.is_completed = 0 AND c.due_date IS NOT NULL AND c.due_date >= ? AND c.due_date <= ?`,
+    [todayStr, soonStr]
+  );
 
   for (const t of upcomingTasks) {
-    const exists = db.prepare(`
-      SELECT id FROM notifications
-      WHERE event_type = 'task_due_soon' AND entity_id = ? AND created_at >= ?
-      LIMIT 1
-    `).get(t.id, todayStr);
+    const exists = await db.get(
+      `SELECT id FROM notifications
+       WHERE event_type = 'task_due_soon' AND entity_id = ? AND created_at >= ?
+       LIMIT 1`,
+      [t.id, todayStr]
+    );
     if (!exists) {
-      createNotification(db, {
+      await createNotification(db, {
         recipientUserId: t.assigned_to_id || null,
         eventType: 'task_due_soon',
         title: `Upcoming Task Deadline: ${t.title}`,
@@ -126,20 +134,22 @@ function checkDeadlinesAndGenerateNotifications(db) {
   const in14 = new Date();
   in14.setDate(in14.getDate() + 14);
   const in14Str = in14.toISOString().slice(0, 10);
-  const fcProps = db.prepare(`
-    SELECT id, address, foreclosure_date, assigned_member_id
-    FROM properties
-    WHERE status = 'active' AND foreclosure_date IS NOT NULL AND foreclosure_date <= ?
-  `).all(in14Str);
+  const fcProps = await db.all(
+    `SELECT id, address, foreclosure_date, assigned_member_id
+     FROM properties
+     WHERE status = 'active' AND foreclosure_date IS NOT NULL AND foreclosure_date <= ?`,
+    [in14Str]
+  );
 
   for (const p of fcProps) {
-    const exists = db.prepare(`
-      SELECT id FROM notifications
-      WHERE event_type = 'foreclosure_deadline' AND entity_id = ? AND created_at >= ?
-      LIMIT 1
-    `).get(p.id, todayStr);
+    const exists = await db.get(
+      `SELECT id FROM notifications
+       WHERE event_type = 'foreclosure_deadline' AND entity_id = ? AND created_at >= ?
+       LIMIT 1`,
+      [p.id, todayStr]
+    );
     if (!exists) {
-      createNotification(db, {
+      await createNotification(db, {
         recipientUserId: p.assigned_member_id || null,
         eventType: 'foreclosure_deadline',
         title: `Foreclosure Deadline Alert: ${p.address}`,

@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Free Consultation &amp; Contact Us — ProAction Properties</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/vendor/flaticon/css/regular/rounded.css" />
+  <link rel="stylesheet" href="/vendor/flaticon/css/solid/rounded.css" />
+  <link rel="icon" href="/api/branding/favicon" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="public-intake-body">
+  <div class="intake-shell">
+    <div class="intake-header">
+      <div class="brand" style="border-bottom:none;padding:0;margin:0;">
+        <div class="brand-mark"><i class="fi fi-sr-home"></i></div>
+        <div>
+          <div class="brand-name" style="color:var(--text);">ProAction Properties</div>
+          <div class="brand-sub" style="color:var(--text-muted);">Free Consultation &amp; Contact Request</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a href="/forms/" class="btn btn-secondary btn-sm">All Forms</a>
+        <a href="/forms/seller.html" class="btn btn-secondary btn-sm">Seller Form</a>
+        <a href="/forms/documents.html" class="btn btn-secondary btn-sm">Upload Docs</a>
+        <a href="/" class="btn btn-primary btn-sm"><i class="fi fi-rr-user"></i> Team CRM</a>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <div class="card-title-group">
+          <div class="card-title-icon"><i class="fi fi-sr-envelope"></i></div>
+          <div>
+            <h1 class="card-title" style="font-size:19px;">Request a Free, No-Pressure Consultation</h1>
+            <div style="font-size:13px;color:var(--text-muted);margin-top:2px;">Ask a question or tell us about your situation. A team partner replies within one business day.</div>
+          </div>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="formError" class="hidden" style="background:var(--danger-soft);border:1px solid #f5b7b1;color:var(--danger);padding:13px 16px;border-radius:10px;margin-bottom:16px;font-size:13.5px;"></div>
+        <div id="formSuccess" class="hidden" style="background:var(--success-soft);border:1px solid #bbead0;color:var(--success);padding:16px 18px;border-radius:12px;margin-bottom:16px;">
+          <div style="font-weight:700;font-size:15px;display:flex;align-items:center;gap:8px;">
+            <i class="fi fi-sr-check-circle"></i> Message Received!
+          </div>
+          <p id="formSuccessMeta" style="margin:6px 0 0;font-size:13.5px;"></p>
+        </div>
+
+        <form id="contactPublicForm" class="form-grid">
+          <input type="hidden" name="propertyId" />
+          <input type="hidden" name="leadSource" value="Website Contact & Consultation Form" />
+
+          <div class="form-section-title"><i class="fi fi-sr-user"></i><span>1. Your Contact Details</span></div>
+          <div class="form-group"><label>Full Name *</label><input name="fullName" class="input" placeholder="e.g. Jordan Rivera" required /></div>
+          <div class="form-group">
+            <label>I Am Reaching Out As *</label>
+            <select name="contactCategory" class="input-select" required>
+              <option value="Seller">Homeowner / Seller</option>
+              <option value="Investor">Real Estate Investor</option>
+              <option value="Buyer">Home Buyer</option>
+              <option value="General Lead">Wholesale Partner / General Inquiry</option>
+            </select>
+          </div>
+          <div class="form-group"><label>Phone Number</label><input name="phone" class="input" placeholder="(555) 010-2030" /></div>
+          <div class="form-group"><label>Email Address</label><input name="email" type="email" class="input" placeholder="you@example.com" /></div>
+
+          <div class="form-section-title"><i class="fi fi-sr-comment-alt"></i><span>2. How Can We Help?</span></div>
+          <div class="form-group full"><label>Property Address (Optional)</label><input name="address" class="input" placeholder="Street, City, State (if inquiring about a specific home)" /></div>
+          <div class="form-group full">
+            <label>Message / Situation Summary</label>
+            <textarea name="message" class="textarea" rows="4" placeholder="Share any questions, timeline, or details about your situation..."></textarea>
+          </div>
+
+          <div class="form-group full" style="margin-top:6px;">
+            <button type="submit" class="btn btn-primary" style="width:100%;padding:14px;font-size:15px;">
+              <i class="fi fi-rr-paper-plane"></i> Send Message &amp; Request Consultation
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+  <script src="/forms/form-helper.js"></script>
+  <script>window.ProActionPublicForms.bindPublicForm('contactPublicForm', 'contact');</script>
+</body>
+</html>

@@ -9,6 +9,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/vendor/flaticon/css/regular/rounded.css" />
   <link rel="stylesheet" href="/vendor/flaticon/css/solid/rounded.css" />
+  <link rel="icon" href="/api/branding/favicon" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body class="public-intake-body">
@@ -104,7 +105,20 @@
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Submission failed');
-        document.getElementById('intakeSuccess').classList.remove('hidden');
+        const box = document.getElementById('intakeSuccess');
+        box.innerHTML = `
+          <div style="font-weight:800;font-size:17px;display:flex;align-items:center;gap:8px;">
+            <i class="fi fi-sr-check-circle"></i> Thank You! Property Submitted &amp; Everything Updated!
+          </div>
+          <p style="margin:6px 0 12px;font-size:13.5px;color:var(--text);">Thank you for reaching out to ProAction Properties. Property <strong>${data.property?.address || ''}</strong> (ID: <code>${data.propertyId}</code>) has been added to Stage 1: New Lead with all 12 pipeline checklists initialized.</p>
+          <button type="button" id="leadSubmitAnotherBtn" class="btn btn-primary btn-sm">Submit Another Property</button>
+        `;
+        e.target.classList.add('hidden');
+        box.classList.remove('hidden');
+        document.getElementById('leadSubmitAnotherBtn').onclick = () => {
+          box.classList.add('hidden');
+          e.target.classList.remove('hidden');
+        };
         e.target.reset();
       } catch (err) {
         alert(err.message);
