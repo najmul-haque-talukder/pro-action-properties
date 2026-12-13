@@ -110,7 +110,8 @@ function csvEscape(val) {
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 function createApp(options = {}) {
-  const rootDir = path.resolve(__dirname, '..');
+  const cwdRoot = process.cwd();
+  const rootDir = fs.existsSync(path.join(cwdRoot, 'server')) ? cwdRoot : path.resolve(__dirname, '..');
   const envFilePath = path.join(rootDir, '.env');
   if (fs.existsSync(envFilePath) && typeof process.loadEnvFile === 'function') {
     try {

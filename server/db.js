@@ -478,9 +478,109 @@ function createSqliteAdapter(dbPath) {
   };
 }
 
+function normalizeSqlJsParams(params = []) {
+  return params.map((p) => {
+    if (p === undefined) return null;
+    if (typeof p === 'boolean') return p ? 1 : 0;
+    if (Buffer.isBuffer(p)) return new Uint8Array(p);
+    return p;
+  });
+}
+
+async function openPortableSqlite(initialBuffer, cacheDbPath) {
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const dir = path.dirname(cacheDbPath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    if (initialBuffer && initialBuffer.length > 0) {
+      fs.writeFileSync(cacheDbPath, initialBuffer);
+    }
+    const rawDb = new DatabaseSync(cacheDbPath);
+    rawDb.exec('PRAGMA foreign_keys = ON;');
+    rawDb.exec('PRAGMA journal_mode = DELETE;');
+    return {
+      exec(sql) {
+        rawDb.exec(sql);
+      },
+      get(sql, params = []) {
+        return rawDb.prepare(sql).get(...params);
+      },
+      all(sql, params = []) {
+        return rawDb.prepare(sql).all(...params);
+      },
+      run(sql, params = []) {
+        const info = rawDb.prepare(sql).run(...params);
+        return {
+          changes: Number(info.changes ?? 0),
+          lastInsertRowid: info.lastInsertRowid != null ? Number(info.lastInsertRowid) : null
+        };
+      },
+      exportBuffer() {
+        return fs.existsSync(cacheDbPath) ? fs.readFileSync(cacheDbPath) : null;
+      },
+      close() {
+        rawDb.close();
+      }
+    };
+  } catch {
+    const initSqlJs = require('sql.js');
+    const wasmDir = path.join(process.cwd(), 'node_modules', 'sql.js', 'dist');
+    const SQL = await initSqlJs({
+      locateFile: (file) => path.join(wasmDir, file)
+    });
+    const sqlDb = initialBuffer && initialBuffer.length > 0
+      ? new SQL.Database(new Uint8Array(initialBuffer))
+      : new SQL.Database();
+    sqlDb.exec('PRAGMA foreign_keys = ON;');
+    return {
+      exec(sql) {
+        sqlDb.exec(sql);
+      },
+      get(sql, params = []) {
+        const stmt = sqlDb.prepare(sql);
+        try {
+          const norm = normalizeSqlJsParams(params);
+          if (norm.length) stmt.bind(norm);
+          return stmt.step() ? stmt.getAsObject() : undefined;
+        } finally {
+          stmt.free();
+        }
+      },
+      all(sql, params = []) {
+        const stmt = sqlDb.prepare(sql);
+        const rows = [];
+        try {
+          const norm = normalizeSqlJsParams(params);
+          if (norm.length) stmt.bind(norm);
+          while (stmt.step()) rows.push(stmt.getAsObject());
+          return rows;
+        } finally {
+          stmt.free();
+        }
+      },
+      run(sql, params = []) {
+        sqlDb.run(sql, normalizeSqlJsParams(params));
+        const res = sqlDb.exec('SELECT changes() AS c, last_insert_rowid() AS id');
+        const row = res[0]?.values?.[0] || [0, null];
+        return {
+          changes: Number(row[0] ?? 0),
+          lastInsertRowid: row[1] != null ? Number(row[1]) : null
+        };
+      },
+      exportBuffer() {
+        return Buffer.from(sqlDb.export());
+      },
+      close() {
+        sqlDb.close();
+      }
+    };
+  }
+}
+
 function createMongoAdapter(connectionString, cacheDbPath) {
   const { MongoClient, Binary } = require('mongodb');
-  const { DatabaseSync } = require('node:sqlite');
 
   let client = null;
   let mongoDb = null;
@@ -491,8 +591,9 @@ function createMongoAdapter(connectionString, cacheDbPath) {
   async function syncSnapshotToMongo() {
     if (!mongoDb || !rawDb) return;
     syncQueue = syncQueue.then(async () => {
-      if (!mongoDb || !rawDb || !fs.existsSync(cacheDbPath)) return;
-      const buf = fs.readFileSync(cacheDbPath);
+      if (!mongoDb || !rawDb) return;
+      const buf = rawDb.exportBuffer();
+      if (!buf || buf.length === 0) return;
       await mongoDb.collection('crm_snapshots').replaceOne(
         { _id: 'proaction_main' },
         { _id: 'proaction_main', data: new Binary(buf), sizeBytes: buf.length, updatedAt: new Date().toISOString() },
@@ -521,20 +622,13 @@ function createMongoAdapter(connectionString, cacheDbPath) {
       })();
       mongoDb = client.db(parsedDbName);
 
-      const dir = path.dirname(cacheDbPath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-
       const snap = await mongoDb.collection('crm_snapshots').findOne({ _id: 'proaction_main' });
+      let initialBuf = null;
       if (snap && snap.data) {
-        const snapBuf = snap.data.buffer ? Buffer.from(snap.data.buffer) : Buffer.from(snap.data);
-        fs.writeFileSync(cacheDbPath, snapBuf);
+        initialBuf = snap.data.buffer ? Buffer.from(snap.data.buffer) : Buffer.from(snap.data);
       }
 
-      rawDb = new DatabaseSync(cacheDbPath);
-      rawDb.exec('PRAGMA foreign_keys = ON;');
-      rawDb.exec('PRAGMA journal_mode = DELETE;');
+      rawDb = await openPortableSqlite(initialBuf, cacheDbPath);
       initialized = true;
     },
     async exec(sql) {
@@ -544,18 +638,15 @@ function createMongoAdapter(connectionString, cacheDbPath) {
       }
     },
     async get(sql, params = []) {
-      return rawDb.prepare(sql).get(...params);
+      return rawDb.get(sql, params);
     },
     async all(sql, params = []) {
-      return rawDb.prepare(sql).all(...params);
+      return rawDb.all(sql, params);
     },
     async run(sql, params = []) {
-      const info = rawDb.prepare(sql).run(...params);
+      const info = rawDb.run(sql, params);
       await syncSnapshotToMongo();
-      return {
-        changes: Number(info.changes ?? 0),
-        lastInsertRowid: info.lastInsertRowid != null ? Number(info.lastInsertRowid) : null
-      };
+      return info;
     },
     async close() {
       await syncQueue.catch(() => { });
