@@ -162,6 +162,9 @@ function createApp(options = {}) {
   // Ensure DB schema & default seeding finished before any API request
   app.use('/api', ah(async (req, res, next) => {
     await db.ensureReady();
+    if (typeof db.syncIfStale === 'function') {
+      await db.syncIfStale();
+    }
     next();
   }));
 
@@ -2707,6 +2710,9 @@ function createApp(options = {}) {
   app.resolveSessionFromToken = async (token) => {
     if (!token) return null;
     await db.ensureReady();
+    if (typeof db.syncIfStale === 'function') {
+      await db.syncIfStale();
+    }
     const row = await db.get(
       `SELECT s.token, s.expires_at, tm.*
        FROM sessions s

@@ -3464,6 +3464,12 @@ function bindGlobalListeners() {
   document.getElementById('loginForm').onsubmit = async (e) => {
     e.preventDefault();
     clearAuthMessages();
+    const btn = e.target.querySelector('button[type="submit"]');
+    const origHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Signing in...';
+    }
     try {
       const rememberMe = Boolean(document.getElementById('loginRememberMe')?.checked);
       const res = await api('/api/auth/login', {
@@ -3478,6 +3484,11 @@ function bindGlobalListeners() {
       await startAuthenticatedSession();
     } catch (err) {
       showAuthError(err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+      }
     }
   };
 

@@ -587,6 +587,7 @@ function createMongoAdapter(connectionString, cacheDbPath) {
   let rawDb = null;
   let syncQueue = Promise.resolve();
   let initialized = false;
+  let localRev = 0;
 
   async function syncSnapshotToMongo() {
     if (!mongoDb || !rawDb) return;
@@ -594,9 +595,10 @@ function createMongoAdapter(connectionString, cacheDbPath) {
       if (!mongoDb || !rawDb) return;
       const buf = rawDb.exportBuffer();
       if (!buf || buf.length === 0) return;
+      localRev += 1;
       await mongoDb.collection('crm_snapshots').replaceOne(
         { _id: 'proaction_main' },
-        { _id: 'proaction_main', data: new Binary(buf), sizeBytes: buf.length, updatedAt: new Date().toISOString() },
+        { _id: 'proaction_main', rev: localRev, data: new Binary(buf), sizeBytes: buf.length, updatedAt: new Date().toISOString() },
         { upsert: true }
       );
     }).catch((err) => {
@@ -626,10 +628,29 @@ function createMongoAdapter(connectionString, cacheDbPath) {
       let initialBuf = null;
       if (snap && snap.data) {
         initialBuf = snap.data.buffer ? Buffer.from(snap.data.buffer) : Buffer.from(snap.data);
+        localRev = Number(snap.rev || 1);
       }
 
       rawDb = await openPortableSqlite(initialBuf, cacheDbPath);
       initialized = true;
+    },
+    async syncIfStale() {
+      if (!initialized || !mongoDb) return;
+      await syncQueue.catch(() => {});
+      const meta = await mongoDb.collection('crm_snapshots').findOne({ _id: 'proaction_main' }, { projection: { rev: 1 } });
+      const remoteRev = Number(meta?.rev || 0);
+      if (remoteRev > localRev) {
+        const snap = await mongoDb.collection('crm_snapshots').findOne({ _id: 'proaction_main' });
+        if (snap && snap.data) {
+          const buf = snap.data.buffer ? Buffer.from(snap.data.buffer) : Buffer.from(snap.data);
+          const oldDb = rawDb;
+          rawDb = await openPortableSqlite(buf, cacheDbPath);
+          localRev = Number(snap.rev || remoteRev);
+          if (oldDb) {
+            try { oldDb.close(); } catch {}
+          }
+        }
+      }
     },
     async exec(sql) {
       rawDb.exec(sql);
