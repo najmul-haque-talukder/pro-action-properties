@@ -63,6 +63,11 @@ function resolvePostgresUrl(options = {}) {
   ).trim();
 }
 
+function resolveMongoUri(options = {}) {
+  if (options.useLocalSqlite || resolvePostgresUrl(options)) return '';
+  return (options.mongoUri || process.env.MONGODB_URI || process.env.MONGO_URL || '').trim();
+}
+
 function buildSchemaSql(driver) {
   const autoId = driver === 'postgres' ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
   const blobType = driver === 'postgres' ? 'BYTEA' : 'BLOB';
@@ -473,6 +478,100 @@ function createSqliteAdapter(dbPath) {
   };
 }
 
+function createMongoAdapter(connectionString, cacheDbPath) {
+  const { MongoClient, Binary } = require('mongodb');
+  const { DatabaseSync } = require('node:sqlite');
+
+  let client = null;
+  let mongoDb = null;
+  let rawDb = null;
+  let syncQueue = Promise.resolve();
+  let initialized = false;
+
+  async function syncSnapshotToMongo() {
+    if (!mongoDb || !rawDb) return;
+    syncQueue = syncQueue.then(async () => {
+      if (!mongoDb || !rawDb || !fs.existsSync(cacheDbPath)) return;
+      const buf = fs.readFileSync(cacheDbPath);
+      await mongoDb.collection('crm_snapshots').replaceOne(
+        { _id: 'proaction_main' },
+        { _id: 'proaction_main', data: new Binary(buf), sizeBytes: buf.length, updatedAt: new Date().toISOString() },
+        { upsert: true }
+      );
+    }).catch((err) => {
+      console.error('[MongoDB Snapshot Sync Error]', err.message);
+    });
+    return syncQueue;
+  }
+
+  return {
+    driver: 'mongodb',
+    isEphemeral: false,
+    async init() {
+      if (initialized) return;
+      client = new MongoClient(connectionString, { serverSelectionTimeoutMS: 10000 });
+      await client.connect();
+      const parsedDbName = (() => {
+        try {
+          const u = new URL(connectionString);
+          return (u.pathname || '').replace(/^\//, '').trim() || 'proaction_crm';
+        } catch {
+          return 'proaction_crm';
+        }
+      })();
+      mongoDb = client.db(parsedDbName);
+
+      const dir = path.dirname(cacheDbPath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+
+      const snap = await mongoDb.collection('crm_snapshots').findOne({ _id: 'proaction_main' });
+      if (snap && snap.data) {
+        const snapBuf = snap.data.buffer ? Buffer.from(snap.data.buffer) : Buffer.from(snap.data);
+        fs.writeFileSync(cacheDbPath, snapBuf);
+      }
+
+      rawDb = new DatabaseSync(cacheDbPath);
+      rawDb.exec('PRAGMA foreign_keys = ON;');
+      rawDb.exec('PRAGMA journal_mode = DELETE;');
+      initialized = true;
+    },
+    async exec(sql) {
+      rawDb.exec(sql);
+      if (/^\s*(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|BEGIN|COMMIT)/i.test(sql)) {
+        await syncSnapshotToMongo();
+      }
+    },
+    async get(sql, params = []) {
+      return rawDb.prepare(sql).get(...params);
+    },
+    async all(sql, params = []) {
+      return rawDb.prepare(sql).all(...params);
+    },
+    async run(sql, params = []) {
+      const info = rawDb.prepare(sql).run(...params);
+      await syncSnapshotToMongo();
+      return {
+        changes: Number(info.changes ?? 0),
+        lastInsertRowid: info.lastInsertRowid != null ? Number(info.lastInsertRowid) : null
+      };
+    },
+    async close() {
+      await syncQueue.catch(() => { });
+      if (rawDb) {
+        try { rawDb.close(); } catch { }
+        rawDb = null;
+      }
+      if (client) {
+        try { await client.close(); } catch { }
+        client = null;
+      }
+      initialized = false;
+    }
+  };
+}
+
 function createPostgresAdapter(connectionString) {
   const { Pool, types } = require('pg');
   // Parse PostgreSQL COUNT(*) / BIGINT (OID 20) as JS Number for SQLite parity
@@ -729,12 +828,19 @@ async function seedSystemDefaults(db, options = {}) {
 
 function createDatabase(dbPath, options = {}) {
   const pgUrl = resolvePostgresUrl(options);
-  const adapter = pgUrl ? createPostgresAdapter(pgUrl) : createSqliteAdapter(dbPath);
+  const mongoUri = resolveMongoUri(options);
+  const mongoCachePath = path.join(path.dirname(dbPath), 'proaction-mongo-cache.db');
+  const adapter = pgUrl
+    ? createPostgresAdapter(pgUrl)
+    : (mongoUri ? createMongoAdapter(mongoUri, mongoCachePath) : createSqliteAdapter(dbPath));
 
   let initPromise = null;
   async function ensureReady() {
     if (!initPromise) {
       initPromise = (async () => {
+        if (typeof adapter.init === 'function') {
+          await adapter.init();
+        }
         await adapter.exec(buildSchemaSql(adapter.driver));
         await migrateLegacyColumns(adapter);
         await seedSystemDefaults(adapter, options);

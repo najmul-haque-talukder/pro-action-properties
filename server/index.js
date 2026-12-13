@@ -111,6 +111,14 @@ const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch
 
 function createApp(options = {}) {
   const rootDir = path.resolve(__dirname, '..');
+  const envFilePath = path.join(rootDir, '.env');
+  if (fs.existsSync(envFilePath) && typeof process.loadEnvFile === 'function') {
+    try {
+      process.loadEnvFile(envFilePath);
+    } catch {
+      // Ignore if already loaded or malformed
+    }
+  }
   const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
   const dbPath = options.dbPath || (isServerless ? '/tmp/proaction.db' : path.join(rootDir, 'data', 'proaction.db'));
   const uploadDir = options.uploadDir || (isServerless ? '/tmp/uploads' : path.join(rootDir, 'uploads'));
@@ -2695,6 +2703,24 @@ function createApp(options = {}) {
 
   app.ready = () => db.ensureReady();
   app.closeDb = () => db.close();
+  app.resolveSessionFromToken = async (token) => {
+    if (!token) return null;
+    await db.ensureReady();
+    const row = await db.get(
+      `SELECT s.token, s.expires_at, tm.*
+       FROM sessions s
+       JOIN team_members tm ON tm.id = s.user_id
+       WHERE s.token = ? AND tm.is_active = 1`,
+      [String(token)]
+    );
+    if (!row) return null;
+    if (new Date(row.expires_at).getTime() <= Date.now()) {
+      await db.run('DELETE FROM sessions WHERE token = ?', [String(token)]);
+      return null;
+    }
+    const { token: _t, expires_at: _e, ...userFields } = row;
+    return sanitizeUser(userFields);
+  };
   return app;
 }
 
