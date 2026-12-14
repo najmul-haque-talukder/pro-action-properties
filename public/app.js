@@ -3686,6 +3686,16 @@ function bindGlobalListeners() {
     }
   });
 
+  // Mobile slide-in navigation drawer toggle & auto-close
+  const closeMobileNav = () => document.body.classList.remove('mobile-nav-open');
+  document.getElementById('mobileMenuBtn')?.addEventListener('click', () => {
+    document.body.classList.toggle('mobile-nav-open');
+  });
+  document.getElementById('mobileSidebarBackdrop')?.addEventListener('click', closeMobileNav);
+  document.querySelectorAll('.sidebar .nav-item, #openBrandingBtn').forEach((el) => {
+    el.addEventListener('click', closeMobileNav);
+  });
+
   // Password show/hide toggle across all forms and modals
   document.addEventListener('click', (e) => {
     const toggleBtn = e.target.closest('[data-toggle-pw]');

@@ -355,10 +355,14 @@ export default function CrmShell({ initialAuthenticated = false }) {
             </div>
           </div>
         </aside>
+        <div id="mobileSidebarBackdrop" className="mobile-sidebar-backdrop" />
 
         <main className="main-area">
           <header className="topbar">
             <div className="topbar-left">
+              <button id="mobileMenuBtn" className="mobile-menu-btn" type="button" aria-label="Open navigation menu">
+                <i className="fi fi-rr-menu-burger" />
+              </button>
               <div>
                 <h1 id="viewTitle" className="page-title">
                   Welcome back!
