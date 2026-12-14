@@ -215,9 +215,36 @@ function createApp(options = {}) {
     }
   }
 
+  const sessionSecret = process.env.SESSION_SECRET || process.env.MONGODB_URI || process.env.DATABASE_URL || 'proaction-properties-crm-session-secret-2026';
+  const revokedTokens = new Set();
+
+  function signSessionToken(payload) {
+    const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const sig = crypto.createHmac('sha256', sessionSecret).update(body).digest('base64url');
+    return `pa1.${body}.${sig}`;
+  }
+
+  function verifySignedSessionToken(token) {
+    if (!token || typeof token !== 'string' || !token.startsWith('pa1.')) return null;
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const [, body, sig] = parts;
+    const expected = crypto.createHmac('sha256', sessionSecret).update(body).digest('base64url');
+    const sigBuf = Buffer.from(sig);
+    const expBuf = Buffer.from(expected);
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) return null;
+    try {
+      const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
+      if (!payload || !payload.uid || Number(payload.exp || 0) <= Date.now()) return null;
+      return payload;
+    } catch {
+      return null;
+    }
+  }
+
   async function resolveSessionUser(req) {
     const token = extractSessionToken(req);
-    if (!token) return null;
+    if (!token || revokedTokens.has(token)) return null;
     const row = await db.get(
       `SELECT s.token, s.expires_at, s.last_active_at, tm.*
        FROM sessions s
@@ -225,41 +252,64 @@ function createApp(options = {}) {
        WHERE s.token = ? AND tm.is_active = 1`,
       [token]
     );
-    if (!row) return null;
-    if (new Date(row.expires_at).getTime() <= Date.now()) {
-      await db.run('DELETE FROM sessions WHERE token = ?', [token]);
+    if (row) {
+      if (new Date(row.expires_at).getTime() <= Date.now()) {
+        await db.run('DELETE FROM sessions WHERE token = ?', [token]);
+        return null;
+      }
+      const nowIso = new Date().toISOString();
+      const lastMs = row.last_active_at ? new Date(row.last_active_at).getTime() : 0;
+      if (Date.now() - lastMs > 60000) {
+        await db.run('UPDATE sessions SET last_active_at = ? WHERE token = ?', [nowIso, token]);
+      }
+      const { token: sessionToken, expires_at, last_active_at, ...userFields } = row;
+      req.sessionToken = sessionToken;
+      req.sessionExpiresAt = expires_at;
+      return sanitizeUser(userFields);
+    }
+
+    // Stateless fallback across serverless/MongoDB instances
+    const payload = verifySignedSessionToken(token);
+    if (!payload) return null;
+    const revRow = await db.get('SELECT setting_value FROM app_settings WHERE setting_key = ?', [`revoked_before_${payload.uid}`]);
+    if (revRow && Number(payload.iat || 0) <= Number(revRow.setting_value || 0)) {
       return null;
     }
-    const nowIso = new Date().toISOString();
-    const lastMs = row.last_active_at ? new Date(row.last_active_at).getTime() : 0;
-    if (Date.now() - lastMs > 60000) {
-      await db.run('UPDATE sessions SET last_active_at = ? WHERE token = ?', [nowIso, token]);
-    }
-    const { token: sessionToken, expires_at, last_active_at, ...userFields } = row;
-    req.sessionToken = sessionToken;
-    req.sessionExpiresAt = expires_at;
-    return sanitizeUser(userFields);
+    const userRow = await db.get('SELECT * FROM team_members WHERE id = ? AND is_active = 1', [payload.uid]);
+    if (!userRow) return null;
+    req.sessionToken = token;
+    req.sessionExpiresAt = new Date(payload.exp).toISOString();
+    return sanitizeUser(userRow);
   }
 
   async function createSession(req, res, userId, rememberMe = true) {
-    const token = crypto.randomBytes(32).toString('hex');
     const now = new Date();
     const ttlSeconds = rememberMe ? 30 * 24 * 3600 : 12 * 3600;
     const expires = new Date(now.getTime() + ttlSeconds * 1000);
-    await db.run(
-      `INSERT INTO sessions (token, user_id, ip_address, user_agent, remember_me, last_active_at, expires_at, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        token,
-        userId,
-        req?.ip || '',
-        req?.headers?.['user-agent'] || '',
-        rememberMe ? 1 : 0,
-        now.toISOString(),
-        expires.toISOString(),
-        now.toISOString()
-      ]
-    );
+    const token = signSessionToken({
+      uid: userId,
+      iat: now.getTime(),
+      exp: expires.getTime(),
+      jti: crypto.randomBytes(8).toString('hex')
+    });
+    try {
+      await db.run(
+        `INSERT INTO sessions (token, user_id, ip_address, user_agent, remember_me, last_active_at, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          token,
+          userId,
+          req?.ip || '',
+          req?.headers?.['user-agent'] || '',
+          rememberMe ? 1 : 0,
+          now.toISOString(),
+          expires.toISOString(),
+          now.toISOString()
+        ]
+      );
+    } catch {
+      // Signed token still authenticates cleanly if session table insert hits transient error
+    }
 
     res.setHeader('Set-Cookie', buildSessionCookieHeader(req, token, rememberMe ? ttlSeconds : null));
     return token;
@@ -664,6 +714,7 @@ function createApp(options = {}) {
   app.post('/api/auth/logout', ah(async (req, res) => {
     const token = extractSessionToken(req);
     if (token) {
+      revokedTokens.add(token);
       const sess = await db.get('SELECT user_id FROM sessions WHERE token = ?', [token]);
       if (sess) {
         await recordAuthAudit({ userId: sess.user_id, eventType: 'logout', req, details: 'Signed out' });
@@ -750,6 +801,11 @@ function createApp(options = {}) {
     await db.run('UPDATE password_resets SET used = 1 WHERE id = ?', [resetRow.id]);
     await db.run('UPDATE team_members SET password_hash = ?, failed_login_count = 0, locked_until = NULL WHERE id = ?', [hashPassword(newPassword), user.id]);
     await db.run('DELETE FROM sessions WHERE user_id = ?', [user.id]);
+    await db.run(
+      `INSERT INTO app_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at`,
+      [`revoked_before_${user.id}`, String(Date.now()), new Date().toISOString()]
+    );
     await recordAuthAudit({ userId: user.id, email: cleanEmail, eventType: 'password_reset_completed', req, details: 'Password reset & all active sessions revoked' });
 
     res.json({ ok: true, message: 'Password reset successfully. Please sign in with your new password.' });
@@ -939,6 +995,7 @@ function createApp(options = {}) {
     const rows = await db.all('SELECT token FROM sessions WHERE user_id = ?', [req.currentUser.id]);
     const match = rows.find((r) => crypto.createHash('sha256').update(r.token).digest('hex').slice(0, 16) === req.params.sessionKey);
     if (!match) return res.status(404).json({ error: 'Session not found' });
+    revokedTokens.add(match.token);
     await db.run('DELETE FROM sessions WHERE token = ? AND user_id = ?', [match.token, req.currentUser.id]);
     res.json({ revoked: true, wasCurrent: match.token === req.sessionToken });
   }));
@@ -946,9 +1003,16 @@ function createApp(options = {}) {
   app.post('/api/auth/logout-all', requireAuth, ah(async (req, res) => {
     const keepCurrent = Boolean(req.body?.keepCurrent);
     if (keepCurrent && req.sessionToken) {
+      const others = await db.all('SELECT token FROM sessions WHERE user_id = ? AND token != ?', [req.currentUser.id, req.sessionToken]);
+      others.forEach((o) => revokedTokens.add(o.token));
       await db.run('DELETE FROM sessions WHERE user_id = ? AND token != ?', [req.currentUser.id, req.sessionToken]);
     } else {
       await db.run('DELETE FROM sessions WHERE user_id = ?', [req.currentUser.id]);
+      await db.run(
+        `INSERT INTO app_settings (setting_key, setting_value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value, updated_at = excluded.updated_at`,
+        [`revoked_before_${req.currentUser.id}`, String(Date.now()), new Date().toISOString()]
+      );
       res.setHeader('Set-Cookie', buildSessionCookieHeader(req, '', 0));
     }
     await recordAuthAudit({ userId: req.currentUser.id, email: req.currentUser.email, eventType: 'logout_all', req, details: keepCurrent ? 'Revoked all other sessions' : 'Signed out all devices' });
@@ -2705,10 +2769,14 @@ function createApp(options = {}) {
     res.status(500).send('Internal server error');
   });
 
-  app.ready = () => db.ensureReady();
+  app.ready = async () => {
+    await db.ensureReady();
+    if (typeof db.flush === 'function') await db.flush();
+  };
+  app.flushDb = () => (typeof db.flush === 'function' ? db.flush() : Promise.resolve());
   app.closeDb = () => db.close();
   app.resolveSessionFromToken = async (token) => {
-    if (!token) return null;
+    if (!token || revokedTokens.has(token)) return null;
     await db.ensureReady();
     if (typeof db.syncIfStale === 'function') {
       await db.syncIfStale();
@@ -2720,13 +2788,22 @@ function createApp(options = {}) {
        WHERE s.token = ? AND tm.is_active = 1`,
       [String(token)]
     );
-    if (!row) return null;
-    if (new Date(row.expires_at).getTime() <= Date.now()) {
-      await db.run('DELETE FROM sessions WHERE token = ?', [String(token)]);
+    if (row) {
+      if (new Date(row.expires_at).getTime() <= Date.now()) {
+        await db.run('DELETE FROM sessions WHERE token = ?', [String(token)]);
+        return null;
+      }
+      const { token: _t, expires_at: _e, ...userFields } = row;
+      return sanitizeUser(userFields);
+    }
+    const payload = verifySignedSessionToken(String(token));
+    if (!payload) return null;
+    const revRow = await db.get('SELECT setting_value FROM app_settings WHERE setting_key = ?', [`revoked_before_${payload.uid}`]);
+    if (revRow && Number(payload.iat || 0) <= Number(revRow.setting_value || 0)) {
       return null;
     }
-    const { token: _t, expires_at: _e, ...userFields } = row;
-    return sanitizeUser(userFields);
+    const userRow = await db.get('SELECT * FROM team_members WHERE id = ? AND is_active = 1', [payload.uid]);
+    return userRow ? sanitizeUser(userRow) : null;
   };
   return app;
 }

@@ -586,25 +586,43 @@ function createMongoAdapter(connectionString, cacheDbPath) {
   let mongoDb = null;
   let rawDb = null;
   let syncQueue = Promise.resolve();
+  let syncInFlight = null;
   let initialized = false;
-  let localRev = 0;
+  let localSyncId = '';
+  let dirty = false;
+  let flushTimer = null;
+  let lastStaleCheckMs = 0;
 
   async function syncSnapshotToMongo() {
-    if (!mongoDb || !rawDb) return;
+    if (!mongoDb || !rawDb || !dirty) return;
+    dirty = false;
     syncQueue = syncQueue.then(async () => {
       if (!mongoDb || !rawDb) return;
       const buf = rawDb.exportBuffer();
       if (!buf || buf.length === 0) return;
-      localRev += 1;
+      const nextSyncId = crypto.randomUUID();
       await mongoDb.collection('crm_snapshots').replaceOne(
         { _id: 'proaction_main' },
-        { _id: 'proaction_main', rev: localRev, data: new Binary(buf), sizeBytes: buf.length, updatedAt: new Date().toISOString() },
+        { _id: 'proaction_main', syncId: nextSyncId, data: new Binary(buf), sizeBytes: buf.length, updatedAt: new Date().toISOString() },
         { upsert: true }
       );
+      localSyncId = nextSyncId;
     }).catch((err) => {
+      dirty = true;
       console.error('[MongoDB Snapshot Sync Error]', err.message);
     });
     return syncQueue;
+  }
+
+  function markDirty() {
+    dirty = true;
+    if (!process.env.VERCEL && !flushTimer) {
+      flushTimer = setTimeout(() => {
+        flushTimer = null;
+        syncSnapshotToMongo();
+      }, 150);
+      if (typeof flushTimer.unref === 'function') flushTimer.unref();
+    }
   }
 
   return {
@@ -628,48 +646,78 @@ function createMongoAdapter(connectionString, cacheDbPath) {
       let initialBuf = null;
       if (snap && snap.data) {
         initialBuf = snap.data.buffer ? Buffer.from(snap.data.buffer) : Buffer.from(snap.data);
-        localRev = Number(snap.rev || 1);
+        localSyncId = String(snap.syncId || '');
       }
 
       rawDb = await openPortableSqlite(initialBuf, cacheDbPath);
       initialized = true;
     },
-    async syncIfStale() {
-      if (!initialized || !mongoDb) return;
-      await syncQueue.catch(() => {});
-      const meta = await mongoDb.collection('crm_snapshots').findOne({ _id: 'proaction_main' }, { projection: { rev: 1 } });
-      const remoteRev = Number(meta?.rev || 0);
-      if (remoteRev > localRev) {
-        const snap = await mongoDb.collection('crm_snapshots').findOne({ _id: 'proaction_main' });
-        if (snap && snap.data) {
-          const buf = snap.data.buffer ? Buffer.from(snap.data.buffer) : Buffer.from(snap.data);
-          const oldDb = rawDb;
-          rawDb = await openPortableSqlite(buf, cacheDbPath);
-          localRev = Number(snap.rev || remoteRev);
-          if (oldDb) {
-            try { oldDb.close(); } catch {}
-          }
-        }
+    async flush() {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (dirty) {
+        await syncSnapshotToMongo();
+      } else {
+        await syncQueue.catch(() => {});
       }
     },
+    async syncIfStale() {
+      if (!initialized || !mongoDb || dirty) return;
+      if (Date.now() - lastStaleCheckMs < 350) return;
+      if (syncInFlight) return syncInFlight;
+      syncInFlight = (async () => {
+        lastStaleCheckMs = Date.now();
+        await syncQueue.catch(() => {});
+        const meta = await mongoDb.collection('crm_snapshots').findOne({ _id: 'proaction_main' }, { projection: { syncId: 1 } });
+        const remoteSyncId = String(meta?.syncId || '');
+        if (remoteSyncId && remoteSyncId !== localSyncId) {
+          const snap = await mongoDb.collection('crm_snapshots').findOne({ _id: 'proaction_main' });
+          if (snap && snap.data) {
+            const buf = snap.data.buffer ? Buffer.from(snap.data.buffer) : Buffer.from(snap.data);
+            const oldDb = rawDb;
+            if (oldDb) {
+              try { oldDb.close(); } catch {}
+            }
+            rawDb = await openPortableSqlite(buf, cacheDbPath);
+            localSyncId = String(snap.syncId || remoteSyncId);
+          }
+        }
+      })().finally(() => {
+        syncInFlight = null;
+      });
+      return syncInFlight;
+    },
     async exec(sql) {
+      if (syncInFlight) await syncInFlight;
       rawDb.exec(sql);
       if (/^\s*(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE|BEGIN|COMMIT)/i.test(sql)) {
-        await syncSnapshotToMongo();
+        markDirty();
       }
     },
     async get(sql, params = []) {
+      if (syncInFlight) await syncInFlight;
       return rawDb.get(sql, params);
     },
     async all(sql, params = []) {
+      if (syncInFlight) await syncInFlight;
       return rawDb.all(sql, params);
     },
     async run(sql, params = []) {
+      if (syncInFlight) await syncInFlight;
       const info = rawDb.run(sql, params);
-      await syncSnapshotToMongo();
+      markDirty();
       return info;
     },
     async close() {
+      if (flushTimer) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
+      }
+      if (dirty) {
+        await syncSnapshotToMongo();
+      }
       await syncQueue.catch(() => { });
       if (rawDb) {
         try { rawDb.close(); } catch { }

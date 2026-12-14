@@ -1,15 +1,26 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 export default function CrmShell({ initialAuthenticated = false }) {
+  const [mounted, setMounted] = useState(false);
+
   useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  useEffect(() => {
+    if (!mounted) return;
     if (window.__proactionAppBooted) return;
     window.__proactionAppBooted = true;
     import(/* webpackIgnore: true */ '/app.js').catch((err) => {
       console.error('Failed to boot CRM frontend:', err);
     });
-  }, []);
+  }, [mounted]);
+
+  if (!mounted) {
+    return null;
+  }
 
   return (
     <>
@@ -365,6 +376,9 @@ export default function CrmShell({ initialAuthenticated = false }) {
                 <i className="fi fi-rr-search search-icon" />
                 <input id="globalSearchInput" type="search" className="input-search" placeholder="Search address, seller, lender..." />
               </div>
+              <button id="topNotifSoundBtn" className="icon-bell-btn" type="button" title="Notification Sound: ON">
+                <i className="fi fi-rr-volume" />
+              </button>
               <button id="topAlertsBellBtn" className="icon-bell-btn" title="Alerts & Reminders">
                 <i className="fi fi-rr-bell" />
                 <span id="topAlertDot" className="bell-badge hidden">

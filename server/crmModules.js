@@ -100,21 +100,71 @@ function registerCrmModules({
   async function getBrandingSettings() {
     const rows = await db.all(
       `SELECT setting_key, setting_value FROM app_settings
-       WHERE setting_key IN ('brand_name', 'brand_sub', 'brand_logo_b64', 'brand_logo_mime', 'brand_favicon_b64', 'brand_favicon_mime', 'branding_updated_at')`
+       WHERE setting_key IN (
+         'brand_name', 'brand_sub', 'brand_logo_b64', 'brand_logo_mime',
+         'brand_favicon_b64', 'brand_favicon_mime',
+         'brand_footer_b64', 'brand_footer_mime',
+         'brand_phone', 'brand_email', 'brand_address',
+         'brand_logo_size', 'brand_pdf_logo_size', 'brand_pdf_logo_position',
+         'brand_pdf_watermark_enabled', 'brand_pdf_watermark_opacity', 'brand_pdf_watermark_size',
+         'branding_updated_at'
+       )`
     );
     const map = Object.fromEntries(rows.map((r) => [r.setting_key, r.setting_value]));
     const hasLogo = Boolean(map.brand_logo_b64);
     const hasFavicon = Boolean(map.brand_favicon_b64);
+    const hasFooter = Boolean(map.brand_footer_b64);
+    const clampNum = (v, min, max, def) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : def;
+    };
+    const pos = ['left', 'center', 'right'].includes(map.brand_pdf_logo_position) ? map.brand_pdf_logo_position : 'left';
     return {
       brandName: map.brand_name || 'ProAction Properties',
       brandSub: map.brand_sub || 'Short-Sale CRM & Pipeline',
+      brandPhone: map.brand_phone || '',
+      brandEmail: map.brand_email || '',
+      brandAddress: map.brand_address || '',
+      logoSize: clampNum(map.brand_logo_size, 28, 56, 38),
+      pdfLogoSize: clampNum(map.brand_pdf_logo_size, 24, 72, 36),
+      pdfLogoPosition: pos,
+      pdfWatermarkEnabled: map.brand_pdf_watermark_enabled !== 'false',
+      pdfWatermarkOpacity: clampNum(map.brand_pdf_watermark_opacity, 0.02, 0.25, 0.065),
+      pdfWatermarkSize: clampNum(map.brand_pdf_watermark_size, 110, 320, 210),
       hasLogo,
       hasFavicon,
+      hasFooter,
       logoBuffer: hasLogo ? Buffer.from(map.brand_logo_b64, 'base64') : null,
       logoMime: map.brand_logo_mime || 'image/png',
       faviconBuffer: hasFavicon ? Buffer.from(map.brand_favicon_b64, 'base64') : null,
       faviconMime: map.brand_favicon_mime || 'image/png',
+      footerBuffer: hasFooter ? Buffer.from(map.brand_footer_b64, 'base64') : null,
+      footerMime: map.brand_footer_mime || 'image/png',
       updatedAt: map.branding_updated_at || 'default'
+    };
+  }
+
+  function serializeBrandingMeta(b) {
+    const ver = encodeURIComponent(b.updatedAt);
+    return {
+      brandName: b.brandName,
+      brandSub: b.brandSub,
+      brandPhone: b.brandPhone,
+      brandEmail: b.brandEmail,
+      brandAddress: b.brandAddress,
+      logoSize: b.logoSize,
+      pdfLogoSize: b.pdfLogoSize,
+      pdfLogoPosition: b.pdfLogoPosition,
+      pdfWatermarkEnabled: b.pdfWatermarkEnabled,
+      pdfWatermarkOpacity: b.pdfWatermarkOpacity,
+      pdfWatermarkSize: b.pdfWatermarkSize,
+      hasLogo: b.hasLogo,
+      hasFavicon: b.hasFavicon,
+      hasFooter: b.hasFooter,
+      logoUrl: `/api/branding/logo?v=${ver}`,
+      faviconUrl: `/api/branding/favicon?v=${ver}`,
+      footerUrl: b.hasFooter ? `/api/branding/footer?v=${ver}` : null,
+      updatedAt: b.updatedAt
     };
   }
 
@@ -919,8 +969,19 @@ function registerCrmModules({
             signaturePngBuffer: sigPngBuffer,
             requestId: sigReqId,
             brandName: brandLabel,
+            brandSub: branding.brandSub,
+            brandPhone: branding.brandPhone,
+            brandEmail: branding.brandEmail,
+            brandAddress: branding.brandAddress,
             logoBuffer: branding.logoBuffer,
-            logoMime: branding.logoMime
+            logoMime: branding.logoMime,
+            footerBuffer: branding.footerBuffer,
+            footerMime: branding.footerMime,
+            pdfLogoSize: branding.pdfLogoSize,
+            pdfLogoPosition: branding.pdfLogoPosition,
+            pdfWatermarkEnabled: branding.pdfWatermarkEnabled,
+            pdfWatermarkOpacity: branding.pdfWatermarkOpacity,
+            pdfWatermarkSize: branding.pdfWatermarkSize
           });
 
             const signedSha256 = crypto.createHash('sha256').update(signedPdfBuffer).digest('hex');
@@ -1726,8 +1787,19 @@ function registerCrmModules({
       signaturePngBuffer: sigPngBuffer,
       requestId: sr.id,
       brandName: branding.brandName,
+      brandSub: branding.brandSub,
+      brandPhone: branding.brandPhone,
+      brandEmail: branding.brandEmail,
+      brandAddress: branding.brandAddress,
       logoBuffer: branding.logoBuffer,
-      logoMime: branding.logoMime
+      logoMime: branding.logoMime,
+      footerBuffer: branding.footerBuffer,
+      footerMime: branding.footerMime,
+      pdfLogoSize: branding.pdfLogoSize,
+      pdfLogoPosition: branding.pdfLogoPosition,
+      pdfWatermarkEnabled: branding.pdfWatermarkEnabled,
+      pdfWatermarkOpacity: branding.pdfWatermarkOpacity,
+      pdfWatermarkSize: branding.pdfWatermarkSize
     });
 
     const signedSha256 = crypto.createHash('sha256').update(signedPdfBuffer).digest('hex');
@@ -1933,24 +2005,23 @@ function registerCrmModules({
   /* ---------------- CUSTOM BRANDING: WEBSITE LOGO & FAVICON ---------------- */
   app.get('/api/branding', ah(async (req, res) => {
     const b = await getBrandingSettings();
-    const ver = encodeURIComponent(b.updatedAt);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
-    res.json({
-      brandName: b.brandName,
-      brandSub: b.brandSub,
-      hasLogo: b.hasLogo,
-      hasFavicon: b.hasFavicon,
-      logoUrl: `/api/branding/logo?v=${ver}`,
-      faviconUrl: `/api/branding/favicon?v=${ver}`,
-      updatedAt: b.updatedAt
-    });
+    res.json(serializeBrandingMeta(b));
   }));
+
+  function setBrandingAssetCacheHeaders(req, res) {
+    if (req.query?.v) {
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+    } else {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+    }
+  }
 
   app.get('/api/branding/logo', ah(async (req, res) => {
     const b = await getBrandingSettings();
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    res.setHeader('Pragma', 'no-cache');
+    setBrandingAssetCacheHeaders(req, res);
     if (b.logoBuffer) {
       res.setHeader('Content-Type', b.logoMime || 'image/png');
       return res.send(b.logoBuffer);
@@ -1961,8 +2032,7 @@ function registerCrmModules({
 
   app.get('/api/branding/favicon', ah(async (req, res) => {
     const b = await getBrandingSettings();
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    res.setHeader('Pragma', 'no-cache');
+    setBrandingAssetCacheHeaders(req, res);
     if (b.faviconBuffer) {
       res.setHeader('Content-Type', b.faviconMime || 'image/png');
       return res.send(b.faviconBuffer);
@@ -1975,16 +2045,30 @@ function registerCrmModules({
     return res.send(DEFAULT_BRAND_SVG);
   }));
 
+  app.get('/api/branding/footer', ah(async (req, res) => {
+    const b = await getBrandingSettings();
+    setBrandingAssetCacheHeaders(req, res);
+    if (b.footerBuffer) {
+      res.setHeader('Content-Type', b.footerMime || 'image/png');
+      return res.send(b.footerBuffer);
+    }
+    res.status(404).end();
+  }));
+
   const brandingMemoryUpload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 10 * 1024 * 1024 }
-  }).fields([{ name: 'logo', maxCount: 1 }, { name: 'favicon', maxCount: 1 }]);
+  }).fields([
+    { name: 'logo', maxCount: 1 },
+    { name: 'favicon', maxCount: 1 },
+    { name: 'footer', maxCount: 1 }
+  ]);
 
   app.post('/api/branding', requireAuth, requireAdmin, (req, res, next) => {
     brandingMemoryUpload(req, res, async (uploadErr) => {
       if (uploadErr) {
         const msg = uploadErr.code === 'LIMIT_FILE_SIZE'
-          ? 'Logo / Favicon image must be 10MB or smaller.'
+          ? 'Logo / Favicon / Footer image must be 10MB or smaller.'
           : uploadErr.message;
         return res.status(400).json({ error: msg });
       }
@@ -1996,6 +2080,33 @@ function registerCrmModules({
         if (body.brandSub !== undefined) {
           await upsertAppSetting('brand_sub', String(body.brandSub).trim());
         }
+        if (body.brandPhone !== undefined) {
+          await upsertAppSetting('brand_phone', String(body.brandPhone).trim());
+        }
+        if (body.brandEmail !== undefined) {
+          await upsertAppSetting('brand_email', String(body.brandEmail).trim());
+        }
+        if (body.brandAddress !== undefined) {
+          await upsertAppSetting('brand_address', String(body.brandAddress).trim());
+        }
+        if (body.logoSize !== undefined) {
+          await upsertAppSetting('brand_logo_size', String(body.logoSize));
+        }
+        if (body.pdfLogoSize !== undefined) {
+          await upsertAppSetting('brand_pdf_logo_size', String(body.pdfLogoSize));
+        }
+        if (body.pdfLogoPosition !== undefined && ['left', 'center', 'right'].includes(body.pdfLogoPosition)) {
+          await upsertAppSetting('brand_pdf_logo_position', body.pdfLogoPosition);
+        }
+        if (body.pdfWatermarkEnabled !== undefined) {
+          await upsertAppSetting('brand_pdf_watermark_enabled', String(body.pdfWatermarkEnabled) === 'false' ? 'false' : 'true');
+        }
+        if (body.pdfWatermarkOpacity !== undefined) {
+          await upsertAppSetting('brand_pdf_watermark_opacity', String(body.pdfWatermarkOpacity));
+        }
+        if (body.pdfWatermarkSize !== undefined) {
+          await upsertAppSetting('brand_pdf_watermark_size', String(body.pdfWatermarkSize));
+        }
         if (body.removeLogo === 'true') {
           await deleteAppSetting('brand_logo_b64');
           await deleteAppSetting('brand_logo_mime');
@@ -2003,6 +2114,10 @@ function registerCrmModules({
         if (body.removeFavicon === 'true') {
           await deleteAppSetting('brand_favicon_b64');
           await deleteAppSetting('brand_favicon_mime');
+        }
+        if (body.removeFooter === 'true') {
+          await deleteAppSetting('brand_footer_b64');
+          await deleteAppSetting('brand_footer_mime');
         }
 
         const logoFile = req.files?.logo?.[0];
@@ -2023,28 +2138,27 @@ function registerCrmModules({
           await upsertAppSetting('brand_favicon_b64', buf.toString('base64'));
           await upsertAppSetting('brand_favicon_mime', inferImageMime(favFile, 'image/png'));
         }
+        const footerFile = req.files?.footer?.[0];
+        if (footerFile) {
+          const buf = readUploadedBuffer(footerFile);
+          if (!buf || buf.length === 0) {
+            return res.status(400).json({ error: 'Uploaded footer file appears empty.' });
+          }
+          await upsertAppSetting('brand_footer_b64', buf.toString('base64'));
+          await upsertAppSetting('brand_footer_mime', inferImageMime(footerFile, 'image/png'));
+        }
 
         await upsertAppSetting('branding_updated_at', String(Date.now()));
         await recordAuditLog({
           entityType: 'branding',
           entityId: 'branding',
           action: 'updated',
-          summary: `Updated website Logo / Favicon / Brand Settings`,
+          summary: `Updated website Logo / Favicon / Footer / Brand Settings`,
           actor: req.currentUser
         });
 
         const updated = await getBrandingSettings();
-        const ver = encodeURIComponent(updated.updatedAt);
-        res.json({
-          ok: true,
-          brandName: updated.brandName,
-          brandSub: updated.brandSub,
-          hasLogo: updated.hasLogo,
-          hasFavicon: updated.hasFavicon,
-          logoUrl: `/api/branding/logo?v=${ver}`,
-          faviconUrl: `/api/branding/favicon?v=${ver}`,
-          updatedAt: updated.updatedAt
-        });
+        res.json({ ok: true, ...serializeBrandingMeta(updated) });
       } catch (err) {
         next(err);
       }

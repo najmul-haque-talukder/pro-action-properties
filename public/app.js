@@ -417,16 +417,24 @@ function confirmDeleteWithPasskey({
   renderStep();
 }
 
-async function loadMeta() {
-  state.meta = await api('/api/meta');
-  state.user = state.meta.currentUser;
-  const u = state.user;
-  if (u) {
-    const initials = u.name.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase();
-    document.getElementById('loggedUserAvatar').textContent = initials;
-    document.getElementById('loggedUserName').textContent = u.name;
-    document.getElementById('loggedUserRole').textContent = `${u.role}${u.title ? ' · ' + u.title : ''}`;
-  }
+let metaLoadPromise = null;
+async function loadMeta(force = false) {
+  if (!force && metaLoadPromise) return metaLoadPromise;
+  metaLoadPromise = (async () => {
+    state.meta = await api('/api/meta');
+    state.user = state.meta.currentUser;
+    const u = state.user;
+    if (u) {
+      const initials = u.name.split(' ').map((n) => n[0]).join('').slice(0, 2).toUpperCase();
+      document.getElementById('loggedUserAvatar').textContent = initials;
+      document.getElementById('loggedUserName').textContent = u.name;
+      document.getElementById('loggedUserRole').textContent = `${u.role}${u.title ? ' · ' + u.title : ''}`;
+    }
+    return state.meta;
+  })().finally(() => {
+    metaLoadPromise = null;
+  });
+  return metaLoadPromise;
 }
 
 function setActiveNav(view) {
@@ -514,6 +522,20 @@ async function renderDashboard() {
   const totalDeals = s.activeProperties + s.closedProperties;
 
   el.innerHTML = `
+    ${state.user?.role === 'Admin' ? `
+      <div class="card" style="margin-bottom:16px;background:linear-gradient(135deg,#fbfaff,#f4f2fe);border-color:#e2dcff;">
+        <div class="card-body" style="padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <img src="${esc(state.branding?.logoUrl || '/api/branding/logo')}" alt="Brand Logo" style="width:42px;height:42px;object-fit:contain;border-radius:10px;background:#ffffff;border:1px solid var(--border);padding:4px;" />
+            <div>
+              <div style="font-weight:700;font-size:14px;color:var(--text);">${esc(state.branding?.brandName || 'ProAction Properties')} · Brand, Logo &amp; Document Footer</div>
+              <div style="font-size:12px;color:var(--text-muted);">Update Logo, Favicon &amp; Footer once here — syncs automatically across Sidebar, Login, Forms, Reports &amp; Signed PDFs.</div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="dashOpenBrandingBtn">${fi('picture')} Update Logo &amp; Footer</button>
+        </div>
+      </div>
+    ` : ''}
     <div class="kpi-grid">
       <div class="kpi-card kpi-violet">
         <div class="kpi-icon-circle">${fi('building', true)}</div>
@@ -689,6 +711,9 @@ async function renderDashboard() {
     </div>
   `;
 
+  if (document.getElementById('dashOpenBrandingBtn')) {
+    document.getElementById('dashOpenBrandingBtn').onclick = () => openBrandingSettingsModal();
+  }
   if (document.getElementById('emptyNewDealBtn')) {
     document.getElementById('emptyNewDealBtn').onclick = () => openNewPropertyModal();
   }
@@ -3355,6 +3380,176 @@ function openNewPropertyModal() {
 
 let notifPollTimer = null;
 let knownNotifIds = null;
+let sharedAudioCtx = null;
+let notifAudioEl = null;
+let decodedNotifBuffer = null;
+let decodeNotifPromise = null;
+let htmlAudioUnlocked = false;
+
+function isNotifSoundEnabled() {
+  try {
+    return localStorage.getItem('proaction_notif_sound') !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+function setNotifSoundEnabled(enabled) {
+  try {
+    localStorage.setItem('proaction_notif_sound', enabled ? 'on' : 'off');
+  } catch {
+    // ignore storage errors
+  }
+  updateTopNotifSoundBtn();
+}
+
+function updateTopNotifSoundBtn() {
+  const btn = document.getElementById('topNotifSoundBtn');
+  if (!btn) return;
+  const on = isNotifSoundEnabled();
+  btn.title = on ? 'Notification Sound: ON (click to mute)' : 'Notification Sound: MUTED (click to unmute)';
+  btn.innerHTML = fi(on ? 'volume' : 'volume-mute');
+  btn.style.opacity = on ? '1' : '0.6';
+}
+
+function getNotifAudioElement() {
+  if (!notifAudioEl && typeof Audio !== 'undefined') {
+    notifAudioEl = new Audio('/audio/notification.mp3');
+    notifAudioEl.preload = 'auto';
+  }
+  return notifAudioEl;
+}
+
+function ensureAudioContext() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function preloadDecodedNotifAudio() {
+  if (decodedNotifBuffer || decodeNotifPromise) return decodeNotifPromise;
+  const ctx = ensureAudioContext();
+  if (!ctx || typeof fetch !== 'function') return null;
+  decodeNotifPromise = fetch('/audio/notification.mp3')
+    .then((r) => (r.ok ? r.arrayBuffer() : null))
+    .then((buf) => (buf ? ctx.decodeAudioData(buf) : null))
+    .then((decoded) => {
+      if (decoded) decodedNotifBuffer = decoded;
+      return decoded;
+    })
+    .catch(() => null);
+  return decodeNotifPromise;
+}
+
+function unlockAudioContext() {
+  const ctx = ensureAudioContext();
+  if (ctx) {
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    preloadDecodedNotifAudio();
+  }
+  if (!htmlAudioUnlocked) {
+    try {
+      const el = getNotifAudioElement();
+      if (el) {
+        el.muted = true;
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            el.pause();
+            el.currentTime = 0;
+            el.muted = false;
+            htmlAudioUnlocked = true;
+          }).catch(() => {
+            el.muted = false;
+          });
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return ctx;
+}
+
+function playFallbackChime() {
+  try {
+    const ctx = ensureAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const now = ctx.currentTime;
+    const playTone = (freq, startOffset, duration, peakGain) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(peakGain, now + startOffset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration + 0.02);
+    };
+    playTone(880, 0, 0.16, 0.14);
+    playTone(1174.66, 0.11, 0.24, 0.16);
+  } catch {
+    // Ignore audio context restriction errors
+  }
+}
+
+async function playNotificationSound(force = false) {
+  if (!force && !isNotifSoundEnabled()) return;
+  try {
+    const ctx = ensureAudioContext();
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      if (!decodedNotifBuffer) {
+        await preloadDecodedNotifAudio();
+      }
+      if (decodedNotifBuffer && ctx.state === 'running') {
+        const src = ctx.createBufferSource();
+        src.buffer = decodedNotifBuffer;
+        src.connect(ctx.destination);
+        src.start(0);
+        return;
+      }
+    }
+  } catch {
+    // fall through to HTML Audio element
+  }
+
+  try {
+    const audio = getNotifAudioElement();
+    if (audio) {
+      audio.muted = false;
+      audio.volume = 1;
+      audio.currentTime = 0;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        playPromise.catch(() => playFallbackChime());
+      }
+      return;
+    }
+  } catch {
+    // fall through to Web Audio chime
+  }
+  playFallbackChime();
+}
+
+window.proactionNotifAudio = {
+  isEnabled: isNotifSoundEnabled,
+  setEnabled: setNotifSoundEnabled,
+  play: playNotificationSound
+};
 
 async function pollNotifications(announceNew = true) {
   if (!state.user) return;
@@ -3380,11 +3575,29 @@ async function pollNotifications(announceNew = true) {
 
     if (announceNew) {
       const freshUnread = items.filter((i) => !i.is_read && !knownNotifIds.has(i.id));
+      if (freshUnread.length > 0) {
+        playNotificationSound();
+        const bellBtn = document.getElementById('topAlertsBellBtn');
+        if (bellBtn) {
+          bellBtn.classList.remove('bell-ring-pulse');
+          void bellBtn.offsetWidth;
+          bellBtn.classList.add('bell-ring-pulse');
+        }
+      }
       for (const n of freshUnread.slice(0, 3)) {
         showToast(`${n.title}: ${n.message}`);
         if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
           try {
-            new window.Notification(n.title, { body: n.message });
+            const sysNotif = new window.Notification(n.title, {
+              body: n.message,
+              icon: state.branding?.faviconUrl || '/api/branding/favicon',
+              tag: `proaction-${n.id}`
+            });
+            sysNotif.onclick = () => {
+              window.focus();
+              openAlertsCenterModal();
+              sysNotif.close();
+            };
           } catch {
             // Ignore browser Notification constructor errors
           }
@@ -3400,8 +3613,23 @@ async function pollNotifications(announceNew = true) {
 function startNotificationPolling() {
   stopNotificationPolling();
   knownNotifIds = null;
+  updateTopNotifSoundBtn();
+  const soundBtn = document.getElementById('topNotifSoundBtn');
+  if (soundBtn && !soundBtn.dataset.bound) {
+    soundBtn.dataset.bound = '1';
+    soundBtn.onclick = () => {
+      const next = !isNotifSoundEnabled();
+      setNotifSoundEnabled(next);
+      if (next) playNotificationSound(true);
+      showToast(next ? 'Notification sound enabled' : 'Notification sound muted');
+    };
+  }
   pollNotifications(false);
-  notifPollTimer = setInterval(() => pollNotifications(true), 25000);
+  notifPollTimer = setInterval(() => {
+    if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+      pollNotifications(true);
+    }
+  }, 8000);
 }
 
 function stopNotificationPolling() {
@@ -3442,6 +3670,22 @@ async function startAuthenticatedSession() {
 }
 
 function bindGlobalListeners() {
+  // Unlock Web Audio + HTMLAudioElement on user interaction so background notification chimes can play
+  const onGestureUnlock = () => {
+    unlockAudioContext();
+    if (sharedAudioCtx?.state === 'running' && htmlAudioUnlocked) {
+      document.removeEventListener('pointerdown', onGestureUnlock);
+      document.removeEventListener('keydown', onGestureUnlock);
+    }
+  };
+  document.addEventListener('pointerdown', onGestureUnlock);
+  document.addEventListener('keydown', onGestureUnlock);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.user) {
+      pollNotifications(true);
+    }
+  });
+
   // Password show/hide toggle across all forms and modals
   document.addEventListener('click', (e) => {
     const toggleBtn = e.target.closest('[data-toggle-pw]');
@@ -3617,29 +3861,44 @@ function bindGlobalListeners() {
   };
 }
 
-function applyBrandingData(b) {
+function applyBrandingData(b, forceBust = false) {
   if (!b) return;
-  const freshBust = `t=${Date.now()}`;
-  const logoSrc = b.logoUrl ? `${b.logoUrl}${b.logoUrl.includes('?') ? '&' : '?'}${freshBust}` : `/api/branding/logo?${freshBust}`;
-  const favSrc = b.faviconUrl ? `${b.faviconUrl}${b.faviconUrl.includes('?') ? '&' : '?'}${freshBust}` : `/api/branding/favicon?${freshBust}`;
+  const appendBust = (url) => {
+    if (!url) return url;
+    if (!forceBust && url.includes('v=')) return url;
+    return `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`;
+  };
+  const logoSrc = appendBust(b.logoUrl || '/api/branding/logo');
+  const favSrc = appendBust(b.faviconUrl || '/api/branding/favicon');
+  const footerSrc = b.hasFooter && b.footerUrl ? appendBust(b.footerUrl) : null;
 
   state.branding = {
     ...b,
     logoUrl: logoSrc,
-    faviconUrl: favSrc
+    faviconUrl: favSrc,
+    footerUrl: footerSrc
   };
 
-  // Replace icon links cleanly so Chromium/Firefox immediately repaint tab favicon
-  document.querySelectorAll('link[rel*="icon"]').forEach((el) => el.remove());
-  const link = document.createElement('link');
-  link.rel = 'icon';
-  link.href = favSrc;
-  document.head.appendChild(link);
+  // Update icon link only when href actually changed to avoid redundant favicon fetches
+  const existingIcon = document.querySelector('link[rel*="icon"]');
+  if (!existingIcon || existingIcon.getAttribute('href') !== favSrc) {
+    document.querySelectorAll('link[rel*="icon"]').forEach((el) => el.remove());
+    const link = document.createElement('link');
+    link.rel = 'icon';
+    link.href = favSrc;
+    document.head.appendChild(link);
+  }
 
+  const logoBoxSize = Math.max(28, Math.min(56, Number(b.logoSize) || 38));
   document.querySelectorAll('.brand-mark').forEach((el) => {
+    el.style.width = `${logoBoxSize}px`;
+    el.style.height = `${logoBoxSize}px`;
     if (b.hasLogo) {
       el.style.background = '#ffffff';
-      el.innerHTML = `<img src="${esc(logoSrc)}" alt="Logo" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;display:block;padding:3px;" />`;
+      const existingImg = el.querySelector('img');
+      if (!existingImg || existingImg.getAttribute('src') !== logoSrc) {
+        el.innerHTML = `<img src="${esc(logoSrc)}" alt="Logo" style="width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;display:block;padding:3px;" />`;
+      }
     } else {
       el.style.background = '';
       el.innerHTML = fi('home', true);
@@ -3657,23 +3916,88 @@ function applyBrandingData(b) {
   }
 }
 
-async function loadAndApplyBranding() {
-  try {
-    const res = await fetch(`/api/branding?t=${Date.now()}`, { cache: 'no-store' });
-    if (!res.ok) return;
-    const b = await res.json();
-    applyBrandingData(b);
-  } catch {
-    // Ignore non-fatal branding load errors
+let brandingLoadPromise = null;
+async function loadAndApplyBranding(force = false) {
+  if (!force && state.branding) {
+    applyBrandingData(state.branding, false);
+    return state.branding;
   }
+  if (!force && brandingLoadPromise) return brandingLoadPromise;
+  brandingLoadPromise = (async () => {
+    try {
+      const res = await fetch('/api/branding', { cache: force ? 'no-store' : 'default' });
+      if (!res.ok) return null;
+      const b = await res.json();
+      applyBrandingData(b, force);
+      return state.branding;
+    } catch {
+      return null;
+    }
+  })().finally(() => {
+    brandingLoadPromise = null;
+  });
+  return brandingLoadPromise;
+}
+
+async function normalizeImageFileForPdf(file) {
+  if (!file) return null;
+  const mime = String(file.type || '').toLowerCase();
+  const ext = String(file.name || '').toLowerCase();
+  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/jpg') {
+    return file;
+  }
+  if (ext.endsWith('.ico')) return file;
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 1024;
+        const w = img.naturalWidth || 512;
+        const h = img.naturalHeight || 512;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob((blob) => {
+          URL.revokeObjectURL(url);
+          if (!blob) return resolve(file);
+          const base = (file.name || 'brand').replace(/\.[^.]+$/, '');
+          resolve(new File([blob], `${base}.png`, { type: 'image/png' }));
+        }, 'image/png');
+      } catch {
+        URL.revokeObjectURL(url);
+        resolve(file);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+    img.src = url;
+  });
 }
 
 async function openBrandingSettingsModal() {
-  await loadAndApplyBranding();
-  const b = state.branding || { brandName: 'ProAction Properties', brandSub: 'Short-Sale CRM & Pipeline', logoUrl: `/api/branding/logo?t=${Date.now()}`, faviconUrl: `/api/branding/favicon?t=${Date.now()}` };
+  await loadAndApplyBranding(true);
+  const b = state.branding || {
+    brandName: 'ProAction Properties',
+    brandSub: 'Short-Sale CRM & Pipeline',
+    logoUrl: `/api/branding/logo?t=${Date.now()}`,
+    faviconUrl: `/api/branding/favicon?t=${Date.now()}`,
+    logoSize: 38,
+    pdfLogoSize: 36,
+    pdfLogoPosition: 'left',
+    pdfWatermarkEnabled: true,
+    pdfWatermarkOpacity: 0.065,
+    pdfWatermarkSize: 210
+  };
+  const wmPct = Math.round((Number(b.pdfWatermarkOpacity) || 0.065) * 100);
 
   openModal(
-    'Brand Logo, Favicon & Document Watermark',
+    'Brand Logo, Favicon & Document Footer',
     `
       <div id="brErrBox" class="auth-error hidden" style="margin-bottom:12px;"></div>
       <div class="form-grid">
@@ -3691,7 +4015,7 @@ async function openBrandingSettingsModal() {
           <div style="border:1px dashed var(--border);border-radius:12px;padding:12px;background:#faf9ff;display:flex;align-items:center;gap:12px;">
             <img id="brLogoPreview" src="${esc(b.logoUrl || '/api/branding/logo')}" alt="Logo" style="width:58px;height:58px;object-fit:contain;border-radius:10px;background:#fff;border:1px solid var(--border);padding:4px;" />
             <div style="font-size:12px;color:var(--text-muted);line-height:1.45;">
-              Appears in CRM header, forms, Document Reports &amp; as a <strong>low-opacity PDF watermark</strong> (PNG/JPG recommended for PDF).
+              Updates everywhere: CRM header, Login, Forms, Document Reports &amp; PDF letterhead/watermark.
             </div>
           </div>
         </div>
@@ -3715,20 +4039,135 @@ async function openBrandingSettingsModal() {
           <input id="brFavFile" type="file" accept=".png,.ico,.svg,.jpg,.jpeg" class="input" style="padding:10px;" />
           ${b.hasFavicon ? `<label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;font-weight:500;"><input type="checkbox" id="brRemoveFav" /> Reset to default favicon</label>` : ''}
         </div>
+
+        <div class="form-group full" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px;">
+          <label>Document Footer Banner / Image (Separate Upload — PNG/JPG recommended for PDF)</label>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:4px;">
+            <div style="flex:1;min-width:220px;">
+              <input id="brFooterFile" type="file" accept=".png,.jpg,.jpeg,.svg,.webp" class="input" style="padding:10px;" />
+              ${b.hasFooter ? `<label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:12px;font-weight:500;"><input type="checkbox" id="brRemoveFooter" /> Remove custom footer image</label>` : ''}
+            </div>
+            <div style="border:1px dashed var(--border);border-radius:10px;padding:8px;background:#faf9ff;min-width:160px;text-align:center;">
+              <img id="brFooterPreview" src="${esc(b.footerUrl || '')}" alt="Footer Preview" style="max-width:220px;max-height:48px;object-fit:contain;display:${b.hasFooter ? 'inline-block' : 'none'};" />
+              <span id="brFooterEmpty" style="font-size:11.5px;color:var(--text-muted);display:${b.hasFooter ? 'none' : 'inline'};">No custom footer uploaded</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Document Footer Phone</label>
+          <input id="brPhone" class="input" placeholder="e.g. +1 (555) 234-5678" value="${esc(b.brandPhone || '')}" />
+        </div>
+        <div class="form-group">
+          <label>Document Footer Email</label>
+          <input id="brEmail" class="input" placeholder="e.g. info@proactionproperties.com" value="${esc(b.brandEmail || '')}" />
+        </div>
+        <div class="form-group full">
+          <label>Document Footer Office Address</label>
+          <input id="brAddress" class="input" placeholder="e.g. 1200 Brickell Ave, Miami, FL 33131" value="${esc(b.brandAddress || '')}" />
+        </div>
+
+        <div class="form-group full" style="border-top:1px solid var(--border);padding-top:14px;margin-top:4px;">
+          <label style="font-size:13.5px;font-weight:700;color:var(--text);">Logo &amp; PDF Appearance Controls</label>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:8px;background:#faf9ff;border:1px solid var(--border);border-radius:12px;padding:12px;">
+            <div>
+              <label style="font-size:12px;display:flex;justify-content:space-between;"><span>Sidebar Logo Size</span><strong id="brLogoSizeVal">${Number(b.logoSize) || 38}px</strong></label>
+              <input id="brLogoSize" type="range" min="28" max="56" step="2" value="${Number(b.logoSize) || 38}" style="width:100%;" />
+            </div>
+            <div>
+              <label style="font-size:12px;display:flex;justify-content:space-between;"><span>PDF Header Logo Size</span><strong id="brPdfLogoSizeVal">${Number(b.pdfLogoSize) || 36}pt</strong></label>
+              <input id="brPdfLogoSize" type="range" min="24" max="72" step="2" value="${Number(b.pdfLogoSize) || 36}" style="width:100%;" />
+            </div>
+            <div>
+              <label style="font-size:12px;">PDF Header Logo Position</label>
+              <select id="brPdfLogoPos" class="select">
+                <option value="left" ${(b.pdfLogoPosition || 'left') === 'left' ? 'selected' : ''}>Left (Classic Letterhead)</option>
+                <option value="center" ${b.pdfLogoPosition === 'center' ? 'selected' : ''}>Center (Executive)</option>
+                <option value="right" ${b.pdfLogoPosition === 'right' ? 'selected' : ''}>Right</option>
+              </select>
+            </div>
+            <div>
+              <label style="font-size:12px;display:flex;justify-content:space-between;"><span>PDF Watermark Opacity</span><strong id="brWmOpacityVal">${wmPct}%</strong></label>
+              <input id="brWmOpacity" type="range" min="2" max="25" step="1" value="${wmPct}" style="width:100%;" />
+            </div>
+            <div>
+              <label style="font-size:12px;display:flex;justify-content:space-between;"><span>PDF Watermark Size</span><strong id="brWmSizeVal">${Number(b.pdfWatermarkSize) || 210}pt</strong></label>
+              <input id="brWmSize" type="range" min="110" max="320" step="10" value="${Number(b.pdfWatermarkSize) || 210}" style="width:100%;" />
+            </div>
+            <div style="display:flex;align-items:center;">
+              <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;cursor:pointer;margin:0;">
+                <input type="checkbox" id="brWmEnabled" ${b.pdfWatermarkEnabled !== false ? 'checked' : ''} />
+                <span>Show Logo Watermark on PDFs</span>
+              </label>
+            </div>
+          </div>
+          <div id="brPdfLivePreview" style="margin-top:10px;border:1px solid var(--border);border-radius:10px;padding:12px 16px;background:#fff;position:relative;overflow:hidden;min-height:68px;display:flex;align-items:center;justify-content:space-between;">
+            <img id="brLiveWmImg" src="${esc(b.logoUrl || '/api/branding/logo')}" alt="" style="position:absolute;right:-8px;top:-8px;width:72px;height:72px;object-fit:contain;opacity:${b.pdfWatermarkEnabled !== false ? (wmPct / 100) : 0};pointer-events:none;" />
+            <div id="brLiveHeaderRow" style="display:flex;align-items:center;gap:10px;width:100%;position:relative;z-index:1;">
+              <img id="brLiveLogoImg" src="${esc(b.logoUrl || '/api/branding/logo')}" alt="PDF Header" style="height:${Number(b.pdfLogoSize) || 36}px;max-width:110px;object-fit:contain;" />
+              <div id="brLiveHeaderTxt">
+                <div style="font-size:12px;font-weight:800;color:#1c404a;letter-spacing:0.4px;">${esc((b.brandName || 'ProAction Properties').toUpperCase())}</div>
+                <div style="font-size:9px;color:#64748b;">${esc((b.brandSub || 'Short-Sale CRM & Pipeline').toUpperCase())} · PDF Header Preview</div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
     `,
     `<button type="button" class="btn btn-secondary" id="brCancelBtn">Cancel</button><button type="button" class="btn btn-primary" id="brSaveBtn">${fi('check')} Save Branding</button>`,
     true
   );
 
+  const syncBrandLivePreview = () => {
+    const lSize = Number(document.getElementById('brLogoSize')?.value || 38);
+    const pSize = Number(document.getElementById('brPdfLogoSize')?.value || 36);
+    const pPos = document.getElementById('brPdfLogoPos')?.value || 'left';
+    const wmOn = document.getElementById('brWmEnabled')?.checked !== false;
+    const wmOp = Number(document.getElementById('brWmOpacity')?.value || 7);
+    const wmSz = Number(document.getElementById('brWmSize')?.value || 210);
+    document.getElementById('brLogoSizeVal').textContent = `${lSize}px`;
+    document.getElementById('brPdfLogoSizeVal').textContent = `${pSize}pt`;
+    document.getElementById('brWmOpacityVal').textContent = `${wmOp}%`;
+    document.getElementById('brWmSizeVal').textContent = `${wmSz}pt`;
+    const liveLogo = document.getElementById('brLiveLogoImg');
+    const liveRow = document.getElementById('brLiveHeaderRow');
+    const liveWm = document.getElementById('brLiveWmImg');
+    if (liveLogo) liveLogo.style.height = `${Math.min(58, pSize)}px`;
+    if (liveWm) liveWm.style.opacity = wmOn ? String(wmOp / 100) : '0';
+    if (liveRow) {
+      liveRow.style.flexDirection = pPos === 'right' ? 'row-reverse' : (pPos === 'center' ? 'column' : 'row');
+      liveRow.style.justifyContent = pPos === 'right' ? 'space-between' : (pPos === 'center' ? 'center' : 'flex-start');
+      liveRow.style.textAlign = pPos === 'center' ? 'center' : 'left';
+    }
+  };
+  ['brLogoSize', 'brPdfLogoSize', 'brPdfLogoPos', 'brWmEnabled', 'brWmOpacity', 'brWmSize'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', syncBrandLivePreview);
+    document.getElementById(id)?.addEventListener('change', syncBrandLivePreview);
+  });
+  syncBrandLivePreview();
+
   document.getElementById('brCancelBtn').onclick = closeModal;
   document.getElementById('brLogoFile').onchange = (e) => {
     const f = e.target.files?.[0];
-    if (f) document.getElementById('brLogoPreview').src = URL.createObjectURL(f);
+    if (f) {
+      const objUrl = URL.createObjectURL(f);
+      document.getElementById('brLogoPreview').src = objUrl;
+      if (document.getElementById('brLiveLogoImg')) document.getElementById('brLiveLogoImg').src = objUrl;
+      if (document.getElementById('brLiveWmImg')) document.getElementById('brLiveWmImg').src = objUrl;
+    }
   };
   document.getElementById('brFavFile').onchange = (e) => {
     const f = e.target.files?.[0];
     if (f) document.getElementById('brFavPreview').src = URL.createObjectURL(f);
+  };
+  document.getElementById('brFooterFile').onchange = (e) => {
+    const f = e.target.files?.[0];
+    if (f) {
+      const img = document.getElementById('brFooterPreview');
+      img.src = URL.createObjectURL(f);
+      img.style.display = 'inline-block';
+      document.getElementById('brFooterEmpty').style.display = 'none';
+    }
   };
 
   document.getElementById('brSaveBtn').onclick = async () => {
@@ -3739,22 +4178,39 @@ async function openBrandingSettingsModal() {
     const fd = new FormData();
     fd.append('brandName', document.getElementById('brName').value.trim());
     fd.append('brandSub', document.getElementById('brSub').value.trim());
-    const logoFile = document.getElementById('brLogoFile').files?.[0];
-    const favFile = document.getElementById('brFavFile').files?.[0];
-    if (logoFile) fd.append('logo', logoFile);
-    if (favFile) fd.append('favicon', favFile);
-    if (document.getElementById('brRemoveLogo')?.checked) fd.append('removeLogo', 'true');
-    if (document.getElementById('brRemoveFav')?.checked) fd.append('removeFavicon', 'true');
+    fd.append('brandPhone', document.getElementById('brPhone').value.trim());
+    fd.append('brandEmail', document.getElementById('brEmail').value.trim());
+    fd.append('brandAddress', document.getElementById('brAddress').value.trim());
+    fd.append('logoSize', document.getElementById('brLogoSize').value);
+    fd.append('pdfLogoSize', document.getElementById('brPdfLogoSize').value);
+    fd.append('pdfLogoPosition', document.getElementById('brPdfLogoPos').value);
+    fd.append('pdfWatermarkEnabled', document.getElementById('brWmEnabled').checked ? 'true' : 'false');
+    fd.append('pdfWatermarkOpacity', String(Number(document.getElementById('brWmOpacity').value) / 100));
+    fd.append('pdfWatermarkSize', document.getElementById('brWmSize').value);
+    const rawLogoFile = document.getElementById('brLogoFile').files?.[0];
+    const rawFavFile = document.getElementById('brFavFile').files?.[0];
+    const rawFooterFile = document.getElementById('brFooterFile').files?.[0];
 
     saveBtn.disabled = true;
     const origHtml = saveBtn.innerHTML;
     saveBtn.textContent = 'Saving Branding...';
 
+    const logoFile = await normalizeImageFileForPdf(rawLogoFile);
+    const favFile = await normalizeImageFileForPdf(rawFavFile);
+    const footerFile = await normalizeImageFileForPdf(rawFooterFile);
+    if (logoFile) fd.append('logo', logoFile);
+    if (favFile) fd.append('favicon', favFile);
+    if (footerFile) fd.append('footer', footerFile);
+    if (document.getElementById('brRemoveLogo')?.checked) fd.append('removeLogo', 'true');
+    if (document.getElementById('brRemoveFav')?.checked) fd.append('removeFavicon', 'true');
+    if (document.getElementById('brRemoveFooter')?.checked) fd.append('removeFooter', 'true');
+
     try {
       const saved = await api('/api/branding', { method: 'POST', body: fd });
-      applyBrandingData(saved);
+      applyBrandingData(saved, true);
       closeModal();
-      showFormConfirmation('Logo, Favicon & Watermark Updated', 'Branding updated across all pages, Document Reports, and generated PDF watermarks.');
+      if (state.view === 'dashboard') await renderDashboard();
+      showFormConfirmation('Logo, Favicon & Footer Updated', 'Branding updated across Dashboard, Sidebar, Login, Forms, Document Reports, and generated PDFs.');
     } catch (err) {
       errBox.textContent = err.message;
       errBox.classList.remove('hidden');

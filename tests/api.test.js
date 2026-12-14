@@ -1339,6 +1339,30 @@ test('custom Logo & Favicon upload, PDF low-opacity watermark embedding, and exe
     const removed = await srv.request('POST', '/api/branding', { token, body: remFd });
     assert.equal(removed.status, 200);
     assert.equal(removed.json.hasLogo, false);
+
+    // 6. Upload separate Footer image & contact details, verify GET /api/branding/footer and removeFooter
+    const footerFd = new FormData();
+    footerFd.append('footer', new Blob([samplePngBytes], { type: 'image/png' }), 'footer.png');
+    footerFd.append('brandPhone', '+1 (555) 777-8899');
+    footerFd.append('brandEmail', 'closing@proactionproperties.com');
+    footerFd.append('brandAddress', '500 Brickell Ave, Miami, FL');
+    const upFooter = await srv.request('POST', '/api/branding', { token, body: footerFd });
+    assert.equal(upFooter.status, 200);
+    assert.equal(upFooter.json.hasFooter, true);
+    assert.equal(upFooter.json.brandPhone, '+1 (555) 777-8899');
+    assert.ok(upFooter.json.footerUrl.startsWith('/api/branding/footer?v='));
+
+    const servedFooter = await srv.request('GET', '/api/branding/footer');
+    assert.equal(servedFooter.status, 200);
+    assert.equal(servedFooter.headers['content-type'], 'image/png');
+    assert.ok(String(servedFooter.headers['cache-control'] || '').includes('no-store'));
+
+    const remFooterFd = new FormData();
+    remFooterFd.append('removeFooter', 'true');
+    const remFooter = await srv.request('POST', '/api/branding', { token, body: remFooterFd });
+    assert.equal(remFooter.status, 200);
+    assert.equal(remFooter.json.hasFooter, false);
+    assert.equal((await srv.request('GET', '/api/branding/footer')).status, 404);
   } finally {
     await srv.close();
   }

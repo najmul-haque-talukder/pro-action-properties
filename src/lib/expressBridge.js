@@ -87,11 +87,18 @@ export async function handleExpressRequest(request) {
         }
         return true;
       };
-      res.end = (chunk, encoding) => {
+      res.end = async (chunk, encoding) => {
         if (chunk !== undefined && chunk !== null) {
           res.write(chunk, encoding);
         }
         res.headersSent = true;
+        if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method.toUpperCase()) && typeof app.flushDb === 'function') {
+          try {
+            await app.flushDb();
+          } catch (flushErr) {
+            console.error('[Bridge DB Flush Error]', flushErr);
+          }
+        }
         const outHeaders = new Headers();
         for (const { name, value } of rawHeaders.values()) {
           if (Array.isArray(value)) {

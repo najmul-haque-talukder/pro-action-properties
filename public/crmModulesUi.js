@@ -95,7 +95,7 @@ export function createCrmModulesUi({
                   ${data.contacts.map((c) => `
                     <tr>
                       <td>
-                        <strong>${esc(c.full_name)}</strong>
+                        <button type="button" class="text-link-btn" data-open-contact="${esc(c.id)}" style="font-weight:700;font-size:14px;text-align:left;padding:0;color:var(--text);text-decoration:none;" title="Open ${esc(c.full_name)} details">${esc(c.full_name)}</button>
                         ${c.company_entity ? `<div style="font-size:12px;color:var(--text-muted);">${esc(c.company_entity)}</div>` : ''}
                       </td>
                       <td>${categoryBadge(c.category)}</td>
@@ -1097,6 +1097,8 @@ export function createCrmModulesUi({
             `).join('')}
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-sm" id="toggleNotifSoundModalBtn">${fi(window.proactionNotifAudio?.isEnabled?.() !== false ? 'volume' : 'volume-mute')} Sound: ${window.proactionNotifAudio?.isEnabled?.() !== false ? 'ON' : 'OFF'}</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="testNotifSoundBtn">${fi('play')} Test Alert</button>
             ${desktopSupported && !desktopGranted ? `<button type="button" class="btn btn-secondary btn-sm" id="enableDesktopNotifsBtn">${fi('bell')} Desktop Alerts</button>` : ''}
             <button type="button" class="btn btn-secondary btn-sm" id="checkDeadlinesNowBtn">${fi('clock')} Scan Deadlines</button>
             <button type="button" class="btn btn-secondary btn-sm" id="markAllNotifsReadBtn">${fi('check')} Mark All Read</button>
@@ -1161,6 +1163,33 @@ export function createCrmModulesUi({
         openNotificationsAndAlertsModal(urgentReminders, criticalForeclosures, overdueTasks);
       };
     });
+
+    if (document.getElementById('toggleNotifSoundModalBtn')) {
+      document.getElementById('toggleNotifSoundModalBtn').onclick = () => {
+        const next = !(window.proactionNotifAudio?.isEnabled?.() !== false);
+        window.proactionNotifAudio?.setEnabled?.(next);
+        if (next) window.proactionNotifAudio?.play?.(true);
+        showToast(next ? 'Notification sound enabled' : 'Notification sound muted');
+        openNotificationsAndAlertsModal(urgentReminders, criticalForeclosures, overdueTasks);
+      };
+    }
+
+    if (document.getElementById('testNotifSoundBtn')) {
+      document.getElementById('testNotifSoundBtn').onclick = () => {
+        window.proactionNotifAudio?.play?.(true);
+        showToast('Test Notification: Short-sale alert sound is active!');
+        if (typeof window !== 'undefined' && 'Notification' in window && window.Notification.permission === 'granted') {
+          try {
+            new window.Notification('ProAction Properties CRM', {
+              body: 'Real-time notifications and alert chimes are active.',
+              icon: state.branding?.faviconUrl || '/api/branding/favicon'
+            });
+          } catch {
+            // ignore
+          }
+        }
+      };
+    }
 
     if (document.getElementById('enableDesktopNotifsBtn')) {
       document.getElementById('enableDesktopNotifsBtn').onclick = async () => {
@@ -1250,7 +1279,7 @@ export function createCrmModulesUi({
                 ${data.contacts.map((c) => `
                   <div class="checklist-row">
                     <div>
-                      <strong>${esc(c.full_name)}</strong> ${categoryBadge(c.category)}
+                      <button type="button" class="text-link-btn" data-prop-open-contact="${esc(c.id)}" style="font-weight:700;font-size:13.5px;text-align:left;padding:0;color:var(--text);text-decoration:none;" title="Open ${esc(c.full_name)} details">${esc(c.full_name)}</button> ${categoryBadge(c.category)}
                       <div style="font-size:12px;color:var(--text-muted);">${esc(c.role_in_deal || '')} · ${esc(c.email || c.phone || '')}</div>
                     </div>
                     <button class="btn btn-secondary btn-sm" data-prop-open-contact="${esc(c.id)}">Profile</button>
@@ -1351,12 +1380,14 @@ export function createCrmModulesUi({
     const fmtMoney = (v) => (v != null && v !== '' ? `$${Number(v).toLocaleString()}` : 'N/A');
     const brandName = state.branding?.brandName || 'ProAction Properties';
     const logoUrl = state.branding?.logoUrl || '/api/branding/logo';
+    const wmEnabled = state.branding?.pdfWatermarkEnabled !== false;
+    const wmOpacity = Math.max(0.02, Math.min(0.25, Number(state.branding?.pdfWatermarkOpacity) || 0.08));
 
     openModal(
       `Executive Document & Package Report — ${p.address}`,
       `
         <div id="docReportPrintableArea" class="doc-report-shell">
-          <img src="${esc(logoUrl)}" alt="" class="doc-report-watermark" />
+          ${wmEnabled ? `<img src="${esc(logoUrl)}" alt="" class="doc-report-watermark" style="opacity:${wmOpacity};" />` : ''}
           <div class="doc-report-banner">
             <div class="doc-report-banner-left">
               <img src="${esc(logoUrl)}" alt="${esc(brandName)}" class="doc-report-logo-badge" />
@@ -1501,6 +1532,11 @@ export function createCrmModulesUi({
               `}
             </div>
           </div>
+          ${state.branding?.hasFooter && state.branding?.footerUrl ? `
+            <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);text-align:center;">
+              <img src="${esc(state.branding.footerUrl)}" alt="Document Footer" style="max-width:100%;max-height:84px;object-fit:contain;" />
+            </div>
+          ` : ''}
         </div>
       `,
       `<button type="button" class="btn btn-secondary" id="docRepCsvBtn">${fi('file-export')} Export CSV Log</button>

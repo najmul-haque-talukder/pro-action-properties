@@ -1733,6 +1733,20 @@ th {
   }
 }
 
+@keyframes bellRingPulse {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  20% { transform: rotate(14deg) scale(1.08); }
+  40% { transform: rotate(-14deg) scale(1.08); }
+  60% { transform: rotate(10deg) scale(1.04); }
+  80% { transform: rotate(-8deg) scale(1.02); }
+}
+
+.bell-ring-pulse {
+  animation: bellRingPulse 0.7s ease-in-out;
+  border-color: var(--primary) !important;
+  color: var(--primary) !important;
+}
+
 @media (max-width: 960px) {
   .app-shell {
     flex-direction: column;

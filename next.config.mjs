@@ -6,6 +6,18 @@ const nextConfig = {
   },
   images: {
     unoptimized: true
+  },
+  async rewrites() {
+    return [
+      {
+        source: '/forms',
+        destination: '/forms/index.html'
+      },
+      {
+        source: '/forms/',
+        destination: '/forms/index.html'
+      }
+    ];
   }
 };
 
